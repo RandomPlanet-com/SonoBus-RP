@@ -25,6 +25,7 @@
 #include "SonobusHubGeo.h"   // Player locations in the native table
 #include "SonobusHubSettings.h"
 #include "SonobusHubUpdater.h"
+#include "SonobusHubAccess.h"   // screen readers: the drawn tables as lists, keys
 
 #include <functional>
 #include <map>
@@ -47,8 +48,9 @@ public:
     void setOutRate(float bytesPerSec) { mOutBytesPerSec = bytesPerSec; }   // hub upload now, for the limits line; painted with the next snapshot
     void paint(juce::Graphics& g) override;
     juce::String getTooltip() override;   // adds the full text of any line drawn shortened
+    const juce::StringArray& lines() const { return mLines; }   // screen readers: every line as last drawn
 private:
-    juce::StringArray mCutLines;
+    juce::StringArray mCutLines, mLines;
     SonobusHubServer::UiSnapshot mSnap;
     juce::String mLocation, mPlatform;
     juce::Image mIcon;   // Hub icon top-left, like the web page
@@ -96,6 +98,9 @@ public:
     // Right-click on a player row: menu with "Remove from stage...", then a choice of how long, then onKick.
     void mouseDown(const juce::MouseEvent& e) override;
     std::function<void(const std::string& user, SonobusHubServer::RemovalKind keep)> onKick;
+    // Screen readers (HubRowList): each row as a sentence, and what can be done with it
+    juce::String a11yRow(int row) const;
+    std::vector<HubRowAction> a11yActions(int row);
 private:
     void applySort();
     void layoutColumns();   // column widths from the measured header and cell texts
@@ -125,6 +130,9 @@ public:
     juce::String getTooltip() override;
     std::function<void(const std::string& user)> onRemove;
     static constexpr int kRowH = 22, kHeaderH = 24, kScrollW = 12;
+    int numRows() const { return (int) mRows.size(); }
+    juce::String a11yRow(int row) const;
+    std::vector<HubRowAction> a11yActions(int row);
 private:
     CutCells mCut;
     void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override { mFirstRow = (int) newRangeStart; repaint(); }
@@ -154,6 +162,8 @@ public:
     std::function<void(const std::string& user, const std::string& ip)> onAllowBack;   // the removal's name and address
     bool anyGone() const;   // a row that Clear list would take off
     static constexpr int kRowH = 22, kHeaderH = 24, kScrollW = 12, kButtonW = 92;
+    juce::String a11yRow(int row) const;
+    std::vector<HubRowAction> a11yActions(int row);
 private:
     CutCells mCut;
     void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override { mFirstRow = (int) newRangeStart; repaint(); }
@@ -184,7 +194,10 @@ public:
     std::function<void(const std::string& group)> onRemove;
     int numRows() const { return (int) mRows.size(); }
     static constexpr int kRowH = 22, kHeaderH = 24, kScrollW = 12;
+    juce::String a11yRow(int row) const;
+    std::vector<HubRowAction> a11yActions(int row);
 private:
+    void selectGroup(const std::string& group);   // as a click on the row (empty = none)
     // Scroll bar + header sort (▲ / ▼ / newest-first), like the live table
     void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override { mFirstRow = (int) newRangeStart; repaint(); }
     void layoutScroll();
@@ -206,6 +219,8 @@ public:
     void setParts(std::vector<Part> parts, float fontHeight = 15.0f);
     void paint(juce::Graphics& g) override;
     juce::String getTooltip() override;   // the whole line when it is drawn cut
+    juce::String text() const;            // the whole line, for screen readers
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 private:
     std::vector<Part> mParts;
     float mFontH = 15.0f;
@@ -223,6 +238,7 @@ public:
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     juce::String getTooltip() override;
     static constexpr int kRowH = 22, kHeaderH = 24, kScrollW = 12;
+    juce::String a11yRow(int row) const;
 private:
     void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override { mFirstRow = (int) newRangeStart; repaint(); }
     void layoutScroll();
@@ -286,6 +302,9 @@ public:
     juce::TextEditor sessionPwEditor;
     juce::TextButton sessionApply{"Apply & Restart"};
     std::function<void(const std::string& group, const std::string& passwordOverride)> onApplySession;
+    // Screen readers: the status block and the tables as lists (see SonobusHubAccess.h)
+    HubRowList statusList{"Hub status"}, peerList{"Players"}, otherList{"Players on other stages"},
+               sessionList{"Recent stages"}, recentList{"Players seen on this stage"}, previousList{"Previous players"};
 private:
     void rebuildOther();
     std::vector<hub_settings::OtherStage> mStages;
@@ -438,6 +457,7 @@ public:
 
     void resized() override;
     void paint(juce::Graphics& g) override;
+    bool keyPressed(const juce::KeyPress& key) override;   // Space on buttons, Ctrl+Tab between tabs
 private:
     std::unique_ptr<HubUpdateCheck> mUpdateCheck;   
     void timerCallback() override;

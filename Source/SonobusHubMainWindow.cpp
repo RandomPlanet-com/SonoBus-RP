@@ -177,8 +177,10 @@ void StatusHeader::paint(juce::Graphics& g) {
 
     auto bounds = getLocalBounds().reduced(14, 10);
     mCutLines.clear();
+    mLines.clear();
     // One line of text; when it is drawn shortened its full text goes into the hover tooltip
     auto line = [&](const juce::String& t, juce::Rectangle<int> r) {
+        mLines.add(t);   // screen readers read every line (Hub status list)
         g.drawText(t, r, juce::Justification::centredLeft);
         if (g.getCurrentFont().getStringWidthFloat(t) > (float) r.getWidth()) mCutLines.add(t);
     };
@@ -198,6 +200,7 @@ void StatusHeader::paint(juce::Graphics& g) {
             tr.setWidth(std::max(0, tw));
         }
         line(title, tr);
+        if (!mSnap.groupPassword.empty()) mLines.set(mLines.size() - 1, title + ", has a password");
     }
     g.setFont(juce::Font(16.0f));
     g.setColour(pal::textDim);
@@ -224,6 +227,7 @@ void StatusHeader::paint(juce::Graphics& g) {
         const int kw = (int) fk.getStringWidthFloat(kv.k) + 6;
         const int vw = (int) std::max(fv.getStringWidthFloat(kv.v), fv.getStringWidthFloat(kv.widest)) + 22;
         if (x > kvRow.getX() && x + kw + (vw - 22) > kvRow.getRight()) { kvRow = bounds.removeFromTop(24); x = kvRow.getX(); }
+        mLines.add(kv.k.substring(0, 1).toUpperCase() + kv.k.substring(1) + ": " + kv.v);
         g.setFont(fk); g.setColour(pal::textDim);
         g.drawText(kv.k, x, kvRow.getY(), kw, kvRow.getHeight(), juce::Justification::centredLeft); x += kw;
         g.setFont(fv); g.setColour(pal::text);
@@ -245,6 +249,7 @@ void StatusHeader::paint(juce::Graphics& g) {
         if (cut < 0) { g.setColour(pcc); line(t, pr); }
         else {   // only the audio port is closed: amber, the word itself in red
             const juce::Font f = g.getCurrentFont();
+            mLines.add(t);
             if (f.getStringWidthFloat(t) > (float) pr.getWidth()) mCutLines.add(t);
             const juce::String parts[] = { t.substring(0, cut), "BLOCKED", t.substring(cut + 7) };
             for (int i = 0; i < 3 && pr.getWidth() > 0; ++i) {
@@ -318,6 +323,7 @@ void UpdateBanner::setInfo(const HubUpdateInfo& info, const juce::String& runnin
         && info.url == mInfo.url && runningVersion == mRunning && canInstall == mCanInstall && state == mState) return;
     mInfo = info; mRunning = runningVersion; mCanInstall = canInstall; mState = state;
     mButton.setButtonText(mCanInstall ? "Install and restart" : "Download");
+    mButton.setTitle(mButton.getButtonText() + ", SonoBus RP Hub " + mInfo.version + " (this hub runs " + mRunning + ")");
     mButton.setTooltip(mCanInstall ? "Download and install the new hub, then restart it." : "Open the download page for the new hub.");
     mButton.setEnabled(mCanInstall || mInfo.url.isNotEmpty());
     mNotes.setButtonText(updateNamed(mInfo) ? "What's new in " + mInfo.version : juce::String("What's new"));
@@ -1181,6 +1187,19 @@ void LockText::paint(juce::Graphics& g) {
         if (p.lock) { hubDrawPadlock(g, x, (float) getHeight() * 0.5f, mFontH); x += (float) hubLockWidth(mFontH); }
     }
 }
+juce::String LockText::text() const {
+    juce::String t;
+    for (const auto& p : mParts) { t << p.text; if (p.lock) t << " (password)"; }
+    return t.trim();
+}
+std::unique_ptr<juce::AccessibilityHandler> LockText::createAccessibilityHandler() {
+    struct H : public juce::AccessibilityHandler {
+        explicit H(LockText& l) : juce::AccessibilityHandler(l, juce::AccessibilityRole::staticText), lt(l) {}
+        juce::String getTitle() const override { return lt.text(); }
+        LockText& lt;
+    };
+    return std::make_unique<H>(*this);
+}
 juce::String LockText::getTooltip() {
     int w = 0;
     juce::String all;
@@ -1404,6 +1423,75 @@ StatusPage::StatusPage() {
         juce::Timer::callAfterDelay(1500, [sp]() { if (sp) sp->copyLinkButton.setButtonText("Copy Stage Link"); });
     };
     portCheckButton.onClick = [this]() { if (onRerunPortCheck) onRerunPortCheck(); };
+
+    // Screen readers: a name for every field, and the drawn parts as lists read with the arrow keys
+    groupEditor.setTitle("Stage name");
+    groupApply.setTitle("Apply stage name, restarts hub");
+    messageEditor.setTitle("Message to the stage");
+    messageSend.setTitle("Send message");
+    sessionPwEditor.setTitle("Password for the selected recent stage");
+    sessionApply.setTitle("Apply and Restart with the selected recent stage");
+    clearPrevious.setTitle("Clear previous players list");
+    linkLabel.setWantsKeyboardFocus(true);   // the link itself is read
+    serverTotal.setWantsKeyboardFocus(true);
+    for (auto* e : { &groupEditor, &messageEditor, &sessionPwEditor }) e->setHelpText(e->getTooltip());
+    copyLinkButton.onStateChange = nullptr;
+    {
+        auto prevClick = copyLinkButton.onClick;
+        copyLinkButton.onClick = [this, prevClick]() { if (prevClick) prevClick(); hubSay(this, "Stage link copied"); };
+        auto prevSend = messageSend.onClick;
+        messageSend.onClick = [this, prevSend]() {
+            const bool had = messageEditor.getText().trim().isNotEmpty();
+            if (prevSend) prevSend();
+            hubSay(this, had ? "Message sent" : "Type a message first");
+        };
+        auto prevReturn = messageEditor.onReturnKey;
+        messageEditor.onReturnKey = [this, prevReturn]() {
+            const bool had = messageEditor.getText().trim().isNotEmpty();
+            if (prevReturn) prevReturn();
+            if (had) hubSay(this, "Message sent");
+        };
+        portCheckButton.onClick = [this]() { if (onRerunPortCheck) onRerunPortCheck(); hubSay(this, "Checking ports. The result is in the Hub status list."); };
+    }
+
+    statusList.attachTo(header);
+    statusList.count = [this]() { return header.lines().size(); };
+    statusList.rowText = [this](int r) { return header.lines()[r]; };
+    statusList.emptyText = "Hub status not ready yet";
+
+    peerList.attachTo(peerTable);
+    peerList.count = [this]() { return peerTable.numRows(); };
+    peerList.rowText = [this](int r) { return peerTable.a11yRow(r); };
+    peerList.actions = [this](int r) { return peerTable.a11yActions(r); };
+    peerList.heading = [this]() { return peerLabel.getText().trim(); };
+    peerList.emptyText = "No players connected";
+
+    otherList.attachTo(otherTable);
+    otherList.count = [this]() { return otherTable.numRows(); };
+    otherList.rowText = [this](int r) { return otherTable.a11yRow(r); };
+    otherList.heading = [this]() { return otherLabel.getText().trim(); };
+    otherList.emptyText = "Nobody on the other stages right now";
+
+    sessionList.attachTo(sessionTable);
+    sessionList.count = [this]() { return sessionTable.numRows(); };
+    sessionList.rowText = [this](int r) { return sessionTable.a11yRow(r); };
+    sessionList.actions = [this](int r) { return sessionTable.a11yActions(r); };
+    sessionList.enterRunsFirstAction = true;   // Enter selects the stage, as a click does
+    sessionList.emptyText = "No recent stages yet";
+
+    recentList.attachTo(recentTable);
+    recentList.count = [this]() { return recentTable.numRows(); };
+    recentList.rowText = [this](int r) { return recentTable.a11yRow(r); };
+    recentList.actions = [this](int r) { return recentTable.a11yActions(r); };
+    recentList.heading = [this]() { return recentLabel.getText().trim(); };
+    recentList.emptyText = "No players yet";
+
+    previousList.attachTo(previousTable);
+    previousList.count = [this]() { return previousTable.numRows(); };
+    previousList.rowText = [this](int r) { return previousTable.a11yRow(r); };
+    previousList.actions = [this](int r) { return previousTable.a11yActions(r); };
+    previousList.heading = [this]() { return recentLabel.getText().trim(); };
+    previousList.emptyText = "Nobody has joined yet";
 }
 
 void StatusPage::resized() {
@@ -1530,16 +1618,206 @@ void StatusPage::rebuildOther() {
     }
 }
 
+// ─── Screen readers: the tables' rows as sentences, and what can be done with them ─────
+static juce::String hubWhen(int64_t ms) { return ms > 0 ? juce::Time(ms).toString(true, true, false, false) : juce::String("not known"); }
+static juce::String u8(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+
+juce::String PeerTable::a11yRow(int row) const {
+    if (row < 0 || row >= (int) mPeers.size()) return {};
+    const auto& p = mPeers[(size_t) row];
+    juce::StringArray t;
+    t.add(u8(p.shown()) + (p.isRecording ? ", recording" : ""));
+    if (!p.clientInstrument.empty()) t.add(u8(p.clientInstrument));
+    if (!p.location.empty()) t.add(u8(p.location));
+    t.add(p.isSendMuted ? "muted" : p.lastBlocksNonZero > 0 ? "sending" : "silent");
+    t.add(juce::String(p.recvChannels) + (p.recvChannels == 1 ? " input" : " inputs"));
+    {
+        float toHub = 0.0f, fromHub = 0.0f;
+        if (SonobusHubServer::computeHubLatency(p.smoothedRttUpMs, p.smoothedRttMs, p.sinkBufMs, toHub, fromHub, p.clientRecvBufMs))
+            t.add("to hub " + juce::String(toHub, 1) + " ms, from hub " + juce::String(fromHub, 1) + " ms");
+    }
+    if (p.jitP99Ms >= 0.0f) t.add("net jitter " + juce::String(p.jitP99Ms, 1) + " ms " + (p.isLan ? "LAN" : "WAN"));
+    if (p.jitterBufferFillPct >= 0.0f) t.add("jitter buffer " + juce::String((int) p.jitterBufferFillPct) + "%");
+    if (p.sinkBufMs > 0.0f) t.add("hub buffer " + juce::String(p.sinkBufMs, 1) + " ms" + (p.holdAtCeiling ? " at its limit" : ""));
+    if (p.clientRecvBufMs >= 0.0f) t.add("player buffer " + juce::String(p.clientRecvBufMs, 1) + " ms" + (p.clientRecvBufMode == 1 ? " auto" : p.clientRecvBufMode == 0 ? " manual" : ""));
+    t.add("lost " + juce::String((juce::int64) p.lostBlocks));
+    if (p.clientRxUnderruns10s >= 0) {
+        t.add("dropouts " + juce::String((int) (p.clientRxUnderrunsTotal + p.clientRxPopsTotal)));
+        const int recent = p.clientRxUnderruns10s + std::max(0, p.clientRxPops10s);
+        if (recent > 0) t.add(juce::String(recent) + " in the last 10 seconds");
+    }
+    if (p.clientDevBuf > 0 && p.clientDevSr > 0) t.add("device " + juce::String(p.clientDevBuf) + " samples at " + juce::String(p.clientDevSr) + " Hz");
+    if (p.joinedAtMs > 0) {
+        const int64_t nowMs = juce::Time::currentTimeMillis();
+        t.add("connected " + hubDurText((nowMs - p.joinedAtMs) / 1000));
+    }
+    if (!p.clientVersion.empty()) t.add("version " + u8(p.clientVersion).upToFirstOccurrenceOf(" (", false, false) + (p.clientOs.empty() ? juce::String() : " " + u8(p.clientOs)));
+    t.add("address " + juce::String(p.ipAddr) + ":" + juce::String(p.port));
+    return t.joinIntoString(", ");
+}
+std::vector<HubRowAction> PeerTable::a11yActions(int row) {
+    if (row < 0 || row >= (int) mPeers.size() || !onKick) return {};
+    const std::string user = mPeers[(size_t) row].userName;
+    if (user.empty()) return {};
+    auto sp = juce::Component::SafePointer<PeerTable>(this);
+    return { { "Remove " + u8(user) + " from the stage...", [sp, user]() {
+        if (!sp) return;
+        hubAskRemoval(sp.getComponent(), "Remove player", "Remove " + u8(user) + " from the stage?",
+            [sp, user](SonobusHubServer::RemovalKind keep) { if (sp && sp->onKick) sp->onKick(user, keep); });
+    } } };
+}
+
+juce::String RecentTable::a11yRow(int row) const {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto& p = mRows[(size_t) row];
+    const bool connected = p.lastLeftMs < p.lastJoinMs;
+    juce::StringArray t;
+    t.add(u8(p.user));
+    if (!p.location.empty()) t.add(u8(p.location));
+    t.add(connected ? juce::String("connected") : "last left " + hubWhen(p.lastLeftMs));
+    t.add("last joined " + hubWhen(p.lastJoinMs));
+    t.add(juce::String(p.joins) + (p.joins == 1 ? " join" : " joins"));
+    t.add(p.lan ? "LAN" : "WAN");
+    return t.joinIntoString(", ");
+}
+std::vector<HubRowAction> RecentTable::a11yActions(int row) {
+    if (row < 0 || row >= (int) mRows.size() || !onRemove) return {};
+    const auto& p = mRows[(size_t) row];
+    if (p.lastLeftMs < p.lastJoinMs) return {};   // connected: not removable here
+    const std::string user = p.user;
+    auto sp = juce::Component::SafePointer<RecentTable>(this);
+    return { { "Remove " + u8(user) + " from this stage's players...", [sp, user]() {
+        if (!sp) return;
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Remove player",
+            "Remove \"" + u8(user) + "\" from this stage's players?", "Remove", "Cancel", sp.getComponent(),
+            juce::ModalCallbackFunction::create([sp, user](int result) { if (result == 1 && sp && sp->onRemove) sp->onRemove(user); }));
+    } } };
+}
+
+juce::String PreviousTable::a11yRow(int row) const {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto& r = mRows[(size_t) row];
+    const auto& p = r.player;
+    const bool connected = p.lastLeftMs < p.lastJoinMs;
+    juce::StringArray t;
+    t.add((p.user.empty() ? u8(r.removal.user) : u8(p.user)) + (r.alsoSeenAs.empty() ? juce::String() : " (also seen as " + u8(r.alsoSeenAs) + ")"));
+    if (r.removed) t.add(hubRemovalText(r.removal, juce::Time::currentTimeMillis()) + (r.removal.ip.empty() ? juce::String() : ", address " + u8(r.removal.ip)));
+    if (!p.location.empty()) t.add(u8(p.location));
+    if (p.joins > 0) {
+        t.add(connected ? juce::String("connected") : "last seen " + hubWhen(p.lastLeftMs));
+        t.add(juce::String(p.joins) + (p.joins == 1 ? " join" : " joins"));
+        t.add(p.lan ? "LAN" : "WAN");
+    }
+    const auto app = u8(SonobusHubServer::playerAppText(p.appVersion, p.appSystem, p.appDaw, false));
+    if (app.isNotEmpty()) t.add(app);
+    return t.joinIntoString(", ");
+}
+std::vector<HubRowAction> PreviousTable::a11yActions(int row) {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto& r = mRows[(size_t) row];
+    const auto& p = r.player;
+    std::vector<HubRowAction> list;
+    if (r.removed) {
+        const std::string user = r.removal.user, ip = r.removal.ip;
+        if (onAllowBack) list.push_back({ "Allow " + u8(user) + " back", [this, user, ip]() { if (onAllowBack) onAllowBack(user, ip); } });
+    } else {
+        const std::string user = p.user;
+        if (onRemove && !user.empty()) list.push_back({ "Remove " + u8(user) + "...", [this, user]() { if (onRemove) onRemove(user); } });
+        if (onForget && !(p.lastLeftMs < p.lastJoinMs) && !user.empty()) {
+            auto sp = juce::Component::SafePointer<PreviousTable>(this);
+            list.push_back({ "Take " + u8(user) + " off the list...", [sp, user]() {
+                if (!sp) return;
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Previous players",
+                    "Take \"" + u8(user) + "\" off the previous players list?", "Take off", "Cancel", sp.getComponent(),
+                    juce::ModalCallbackFunction::create([sp, user](int ok) { if (ok == 1 && sp && sp->onForget) sp->onForget(user); }));
+            } });
+        }
+    }
+    return list;
+}
+
+juce::String SessionTable::a11yRow(int row) const {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto& sd = mRows[(size_t) row];
+    juce::StringArray t;
+    t.add(u8(sd.group) + (sd.group == mSelectedGroup ? ", selected" : "") + (sd.group == mCurrentGroup ? ", current stage" : ""));
+    t.add(sd.password.empty() ? juce::String("no password") : "password " + u8(sd.password));
+    t.add(juce::String((int) sd.players.size()) + (sd.players.size() == 1 ? " player" : " players"));
+    t.add("last used " + hubWhen(sd.lastUsedMs));
+    t.add("first used " + hubWhen(sd.firstUsedMs));
+    return t.joinIntoString(", ");
+}
+void SessionTable::selectGroup(const std::string& group) {
+    if (group == mSelectedGroup) return;
+    mSelectedGroup = group;
+    repaint();
+    if (onSelectionChanged) onSelectionChanged();
+}
+std::vector<HubRowAction> SessionTable::a11yActions(int row) {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto sd = mRows[(size_t) row];
+    const juce::String name = u8(sd.group);
+    std::vector<HubRowAction> list;
+    if (sd.group != mSelectedGroup)
+        list.push_back({ "Select " + name + ": show its players, password and Apply and Restart", [this, sd, name]() {
+            selectGroup(sd.group);
+            hubSay(this, "Selected " + name + ". Its players are in the next list, then its password and Apply and Restart.");
+        } });
+    else
+        list.push_back({ "Unselect " + name, [this]() { selectGroup({}); hubSay(this, "Nothing selected. The next list shows the previous players."); } });
+    if (linkFor)
+        list.push_back({ "Copy " + name + " stage link", [this, sd]() {
+            juce::SystemClipboard::copyTextToClipboard(u8(linkFor(sd)));
+            hubSay(this, "Stage link copied");
+        } });
+    if (sd.group != mCurrentGroup && onRemove) {
+        auto sp = juce::Component::SafePointer<SessionTable>(this);
+        const std::string group = sd.group;
+        list.push_back({ "Remove " + name + " from Recent stages...", [sp, group]() {
+            if (!sp) return;
+            juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Remove stage",
+                "Remove \"" + u8(group) + "\" from Recent stages?\n\nIts remembered players and settings go with it.", "Remove", "Cancel", sp.getComponent(),
+                juce::ModalCallbackFunction::create([sp, group](int result) { if (result == 1 && sp && sp->onRemove) sp->onRemove(group); }));
+        } });
+    }
+    return list;
+}
+
+juce::String OtherPlayersTable::a11yRow(int row) const {
+    if (row < 0 || row >= (int) mRows.size()) return {};
+    const auto& p = mRows[(size_t) row];
+    juce::StringArray t;
+    t.add(p.user);
+    t.add("on " + p.stage + (p.locked ? " (password)" : ""));
+    if (p.instrument.isNotEmpty()) t.add(p.instrument);
+    if (p.joinedMs > 0) t.add("connected " + hubDurText((juce::Time::currentTimeMillis() - p.joinedMs) / 1000));
+    t.add(p.lan ? "LAN" : "WAN");
+    return t.joinIntoString(", ");
+}
+
 // ─── OtherStagesPage ──────────────────────────────────
 namespace { void styleButton(juce::TextButton& b, juce::Colour bg, juce::Colour fg); }
+// A label a screen reader reads with more than it shows (the whole stage row on its name)
+struct HubSpokenLabel : public juce::Label {
+    juce::String spoken;
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        struct H : public juce::AccessibilityHandler {
+            explicit H(HubSpokenLabel& l) : juce::AccessibilityHandler(l, juce::AccessibilityRole::staticText), lab(l) {}
+            juce::String getTitle() const override { return lab.spoken.isNotEmpty() ? lab.spoken : lab.getText(); }
+            HubSpokenLabel& lab;
+        };
+        return std::make_unique<H>(*this);
+    }
+};
 struct OtherStagesPage::Row : public juce::Component {
-    juce::Label name, file, ports, traffic, state;
+    HubSpokenLabel name;
+    juce::Label file, ports, traffic, state;
     juce::TextButton startStop, forget{"Forget"}, open{"Open"}, move{"Move ports"}, check{"Check ports"};
     Row() {
         addChildComponent(move);
         addChildComponent(check);
         check.setTooltip("Test now whether players outside this network can reach this stage.");
-        for (auto* l : { &name, &file, &ports, &traffic, &state }) { addAndMakeVisible(*l); l->setFont(juce::Font(15.0f)); l->setColour(juce::Label::textColourId, pal::text); l->setMinimumHorizontalScale(1.0f); }
+        for (juce::Label* l : { (juce::Label*) &name, &file, &ports, &traffic, &state }) { addAndMakeVisible(*l); l->setFont(juce::Font(15.0f)); l->setColour(juce::Label::textColourId, pal::text); l->setMinimumHorizontalScale(1.0f); }
         file.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain));
         file.setColour(juce::Label::textColourId, pal::textDim);
         traffic.setColour(juce::Label::textColourId, pal::textDim);
@@ -1556,7 +1834,7 @@ struct OtherStagesPage::Row : public juce::Component {
         open.setTooltip("Bring this stage's own window forward: its Status, Settings and Log.");
        #endif
         traffic.setTooltip("Players on that stage, and what it receives and sends now.");
-        for (auto* l : { &name, &file, &ports, &traffic }) l->setInterceptsMouseClicks(true, false);   // labels show a hover text only when they take the mouse
+        for (juce::Label* l : { (juce::Label*) &name, &file, &ports, &traffic }) l->setInterceptsMouseClicks(true, false);   // labels show a hover text only when they take the mouse
     }
     bool locked = false;   // padlock after the name
     int lockX = 0;
@@ -1681,7 +1959,11 @@ void OtherStagesPage::askNewStage() {
 
 void OtherStagesPage::say(const juce::String& text, int kind) {
     mMsg.setColour(juce::Label::textColourId, kind == 2 ? pal::yellow : kind == 1 ? pal::text : pal::textDim);
-    if (mMsg.getText() != text) { mMsg.setText(text, juce::dontSendNotification); if (onMessage) onMessage(text); }
+    if (mMsg.getText() != text) {
+        mMsg.setText(text, juce::dontSendNotification);
+        if (onMessage) onMessage(text);
+        if (text.isNotEmpty()) hubSay(this, text, kind == 2);   // screen readers hear what Start, Stop, ... did
+    }
     mMsgClearAt = kind == 1 ? juce::Time::currentTimeMillis() + 5000 : 0;
 }
 
@@ -1806,6 +2088,14 @@ void OtherStagesPage::refresh() {
         const juce::File f = st.file;
         const juce::String g = st.group.empty() ? f.getFullPathName() : juce::String::fromUTF8(st.group.c_str());
         const bool running = st.running, managed = st.managed;
+        {   // Screen readers: Tab reaches the stage's name, which reads the whole row; each button names the stage
+            r->name.setWantsKeyboardFocus(true);
+            r->name.spoken = "Stage " + r->name.getText() + (st.locked ? " (password)" : "") + ", " + r->state.getText()
+                           + (r->traffic.getText().isNotEmpty() ? ", " + r->traffic.getText() : juce::String())
+                           + ", " + r->ports.getText() + ", folder " + r->file.getText();
+            for (auto* b : { &r->startStop, &r->forget, &r->open, &r->move, &r->check })
+                b->setTitle(b->getButtonText() + " " + g);
+        }
         juce::Component::SafePointer<OtherStagesPage> sp(this);   // outside the inner lambdas (MSVC)
         r->startStop.onClick = [sp, f, g, running]() {
             if (!sp) return;
@@ -1888,6 +2178,11 @@ LogView::LogView(juce::File logFile, bool connectionsOnly, bool showControls)
     mText.setColour(juce::TextEditor::textColourId, pal::text);
     mText.setColour(juce::TextEditor::outlineColourId, pal::panelLight);
     addAndMakeVisible(mText);
+    // Screen readers: the log is a read-only text the arrow keys move through
+    mText.setTitle(connectionsOnly || showControls ? "Hub log" : "Full hub log");
+    mText.setWantsKeyboardFocus(true);
+    mText.setCaretVisible(true);
+    mConnOnly.setTitle("Show connections only");
     refresh();
     startTimer(2000);
 }
@@ -2054,6 +2349,11 @@ struct SettingsPanel::Row : public juce::Component {
         }
         const juce::String tip(juce::CharPointer_UTF8(hub_settings::tipFor(key)));
         tipText = tip;
+        // Screen readers: each control is named after its row; the hover text is its help (JAWS: Insert+F1)
+        if (editor) { editor->setTitle(kind == StagePassword ? "New stage password" : label); editor->setHelpText(tip); }
+        if (toggle) { toggle->setTitle(label); toggle->setHelpText(tip); }
+        if (combo)  { combo->setTitle(label); combo->setHelpText(tip); }
+        if (kind == StagePassword) { setButton.setTitle("Set stage password"); removeButton.setTitle("Remove stage password"); }
         name.setTooltip(tip);
         if (editor) editor->setTooltip(tip);
         if (toggle) toggle->setTooltip(tip);
@@ -2123,6 +2423,7 @@ struct SettingsPanel::Row : public juce::Component {
             state.setColour(juce::Label::textColourId, has ? pal::text : pal::textDim);
             state.setTooltip(has ? "A password is set. It is never shown here." : "");
             removeButton.setVisible(has);
+            if (editor) editor->setTitle(has ? "New stage password. A password is set now" : "New stage password. No password now");
             break;
         }
         }
@@ -2221,6 +2522,7 @@ SettingsPanel::SettingsPanel(const HubLaunchArgs& running, const HubSettingsMeta
     mStatus.setJustificationType(juce::Justification::centredLeft);
     mStatus.setMinimumHorizontalScale(1.0f);
     addAndMakeVisible(mStatus);
+    mStatus.setWantsKeyboardFocus(true);   // screen readers can Tab to what the settings' state is
 
     styleButton(mResetButton,       pal::panelLight, pal::textDim);
     styleButton(mRevertButton,      pal::panelLight, pal::textDim);
@@ -2251,6 +2553,7 @@ SettingsPanel::SettingsPanel(const HubLaunchArgs& running, const HubSettingsMeta
     addAndMakeVisible(mSaveRestartButton);
 
     mViewport.setViewedComponent(&mForm, false);
+    mViewport.setWantsKeyboardFocus(false);   // screen readers: the fields inside are the stops, not the scrolling area
     mViewport.setScrollBarsShown(true, false);
     addAndMakeVisible(mViewport);
 
@@ -2496,6 +2799,12 @@ void SettingsPanel::refreshStatus(const juce::String& transient) {
         }
         r->tag.setText(t, juce::dontSendNotification);
         r->tag.setColour(juce::Label::textColourId, (differs || r->invalid || needed) ? c : pal::textDim);
+        {   // Screen readers: the row's name, and a problem with its value
+            const juce::String title = r->name.getText() + (r->invalid ? ", invalid" : needed ? ", " + t : juce::String());
+            if (r->kind != Row::StagePassword)
+                for (juce::Component* ctl : { (juce::Component*) r->editor.get(), (juce::Component*) r->toggle.get(), (juce::Component*) r->combo.get() })
+                    if (ctl != nullptr) ctl->setTitle(title);
+        }
     }
 
     juce::String s;
@@ -2524,6 +2833,7 @@ void SettingsPanel::refreshStatus(const juce::String& transient) {
     }
     mStatus.setText(s, juce::dontSendNotification);
     updateCutTips();
+    if (transient.isNotEmpty()) hubSay(this, transient);   // what Save, Revert or Reset just did
 
     const bool canSave = mInvalid.empty() && mMeta.file != juce::File();
     mSaveButton.setEnabled(canSave);
@@ -2736,6 +3046,28 @@ HubContent::HubContent(SonobusHubServer* hub,
     tabBar.getTabButton(1)->setTooltip("Hub settings.");
     tabBar.getTabButton(2)->setTooltip("Connection history and the hub log.");
     if (mStagesPage) tabBar.getTabButton(3)->setTooltip("Other stages this computer hosts, each with its own settings folder and ports.");
+    // Screen readers: Tab reaches the tabs too (Ctrl+Tab also changes tab), the red bar can be read, and the window
+    // starts on the Hub status list
+    hubAccessTabs(mTabs);
+    hubInstallFocusScroller();
+    mStatusPage.peerView.setWantsKeyboardFocus(false);   // a scrolling area, not a stop of its own
+    mPortAlert.setWantsKeyboardFocus(true);
+    mUpdateBanner.setTitle("Update available");
+    setWantsKeyboardFocus(false);
+    juce::Timer::callAfterDelay(800, [sp = juce::Component::SafePointer<HubContent>(this)]() {
+        if (sp && sp->isShowing() && !sp->hasKeyboardFocus(true) && sp->mStatusPage.statusList.isShowing())
+            sp->mStatusPage.statusList.grabKeyboardFocus();
+    });
+    {   // test aid: SB_HUB_FOCUSWALK=<file> writes every Tab stop with what screen readers are told about it
+        const juce::String walk = juce::SystemStats::getEnvironmentVariable("SB_HUB_FOCUSWALK", {});
+        if (walk.isNotEmpty())
+            juce::Timer::callAfterDelay(6000, [sp = juce::Component::SafePointer<HubContent>(this), walk]() {
+                if (!sp) return;
+                hubFocusWalk(*sp, sp->mTabs, juce::File(walk));
+                sp->mTabs.setCurrentTabIndex(0, false);
+                std::cout << "[HUB] test aid: focus walk written to " << walk << std::endl;
+            });
+    }
 
     setSize(1500, 800);  // 16 columns like the web page
     // A slow refresh is enough for human-readable stats: each one costs per-peer quantile computes + a full repaint
@@ -2770,6 +3102,10 @@ HubContent::HubContent(SonobusHubServer* hub,
     }
     mUpdateCheck = std::make_unique<HubUpdateCheck>();   // One check at start
     mUpdateCheck->startThread();
+}
+
+bool HubContent::keyPressed(const juce::KeyPress& key) {
+    return hubAccessKey(key, &mTabs, this);
 }
 
 HubContent::~HubContent() {
@@ -2991,7 +3327,11 @@ void HubContent::timerCallback() {
         const auto info = mUpdateCheck->info();
         const bool canInstall = info.available && mUpdateCheck->zip().url.isNotEmpty() && hubCanUpdateInPlace();
         mUpdateBanner.setInfo(info, SONOBUS_HUB_VERSION, canInstall, mUpdateFailure);
-        if (mUpdateBanner.isVisible() != info.available) { mUpdateBanner.setVisible(info.available); resized(); }
+        if (mUpdateBanner.isVisible() != info.available) {
+            mUpdateBanner.setVisible(info.available);
+            resized();
+            if (info.available) hubSay(this, "Update available: SonoBus RP Hub " + info.version + ". The Install button is at the top of the window.", false);
+        }
     }
     const bool alert = snap.portCheckBlocked || snap.publicAddressUnknown;
     if (snap.publicAddressUnknown)
@@ -3001,7 +3341,11 @@ void HubContent::timerCallback() {
         mPortAlert.setText("Players outside your network cannot join: " + juce::String(snap.portCheckFailed)
                            + " is closed." + (snap.stageListingState != 0 ? " The stage is not listed until the port check passes." : ""),
                            juce::dontSendNotification);
-    if (mPortAlert.isVisible() != alert) { mPortAlert.setVisible(alert); resized(); }
+    if (mPortAlert.isVisible() != alert) {
+        mPortAlert.setVisible(alert);
+        resized();
+        if (alert) hubSay(this, mPortAlert.getText(), false);   // screen readers hear the red bar when it appears
+    }
     mStatusPage.peerTable.setHubFormat(snap.sampleRate, snap.blockSize);   
     {   // Re-layout when the player count (table height) or the table's measured width changes
         const int before = mStatusPage.peerTable.numRows(), beforeW = mStatusPage.peerTable.requiredWidth();

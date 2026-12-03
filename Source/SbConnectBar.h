@@ -8,6 +8,7 @@
 #include "SbTextFit.h"
 #include "SbChooserCombo.h"
 #include "SonoLookAndFeel.h"
+#include "ScreenReaderAnnouncer.h"
 #include <functional>
 
 class SbConnectBar : public juce::Component
@@ -33,6 +34,7 @@ public:
             l->setJustificationType (juce::Justification::centredLeft);
             l->setMinimumHorizontalScale (1.0f);
             l->setBorderSize (juce::BorderSize<int> (0, 0, 0, 6));
+            l->setAccessible (false);   // the field next to it carries this name
             addAndMakeVisible (*l);
         }
         mNameLabel.setText (TRANS("Your name"), juce::dontSendNotification);
@@ -128,6 +130,10 @@ public:
         mMissing = missing;
         if (missing) mName.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff880000));
         else mName.removeColour (juce::TextEditor::backgroundColourId);
+        // the red background can't be seen by everyone, so say it too
+        mName.setDescription (missing ? TRANS("Needed: type your name before you connect")
+                                      : TRANS("How other players see you"));
+        if (missing) ScreenReaderAnnouncer::announce (this, TRANS("Type your name before you connect"), true);
         mName.repaint();
     }
 
@@ -142,6 +148,7 @@ public:
     {
         if (mNotice.getText() == text) return;
         mNotice.setText (text, juce::dontSendNotification);
+        if (text.isNotEmpty()) ScreenReaderAnnouncer::announce (this, text, false);   // shown, so speak it too
         laidOutAgain();
     }
 

@@ -318,7 +318,22 @@ void TabbedComponent::popupMenuClickOnTab (int, const String&) {}
 //==============================================================================
 std::unique_ptr<AccessibilityHandler> TabbedComponent::createAccessibilityHandler()
 {
-    return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::group);
+    // SonoBus RP: an unnamed tab area is skipped by screen readers (its tabs and pages stay
+    // reachable); JAWS would otherwise name it from the text inside at every Tab.
+    struct GroupHandler : public AccessibilityHandler
+    {
+        explicit GroupHandler (Component& c) : AccessibilityHandler (c, AccessibilityRole::group) {}
+
+        AccessibleState getCurrentState() const override
+        {
+            auto state = AccessibilityHandler::getCurrentState();
+            if (getComponent().getTitle().isEmpty() && getComponent().getDescription().isEmpty())
+                state = state.withIgnored();
+            return state;
+        }
+    };
+
+    return std::make_unique<GroupHandler> (*this);
 }
 
 } // namespace juce

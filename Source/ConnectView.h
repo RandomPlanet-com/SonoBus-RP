@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "SonoAccessibility.h"
 #include "JuceHeader.h"
 
 #include "SonobusPluginProcessor.h"
@@ -58,6 +59,10 @@ public:
     bool connectKeyPressed(const juce::KeyPress & key);   // tab-switch keys; true = handled
     bool keyPressed(const juce::KeyPress & key) override;
     void focusFirstInTab();
+
+    // Scrolls each control into view before it gets keyboard focus, so screen readers
+    // don't treat fields below the visible part of a tab as offscreen.
+    std::unique_ptr<ComponentTraverser> createKeyboardFocusTraverser() override;
     void escapePressed();
 
     void updateState();
@@ -92,6 +97,7 @@ public:
     void showStagesTab();
     void showTabForTest(int index) { mConnectTab->setCurrentTabIndex(index); }   // test aid (SB_UI_CMD)
     void setBrowseOnly(bool browse);   // in a stage: the stage list alone, no connect forms
+
     StagesView * getStagesView() const { return mStagesView.get(); }
 
     String getServerHostText() const { return mServerHostEditor->getText(); }

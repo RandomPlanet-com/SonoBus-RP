@@ -287,6 +287,8 @@ public:
     
     void rebuildPeerViews();
     void updatePeerViews(int specific=-1);
+    // Your ping and latency on the current stage, as a sentence for screen readers (Alt+P)
+    String getSpokenConnectionStatus() const;
 
     // Propagate "window minimised / not
     // showing" to every peer row's ChannelGroupsView so their meter timers
@@ -435,6 +437,7 @@ protected:
         bool valid = false;
         String addr, disc, ping, lat, rec, recShort;
         String tip;   // the hover's figures; fitHubHeader adds what the line leaves out
+        String spoken;   // the line as a sentence for screen readers (Alt+P)
         Colour reg, pingCol, latCol, linkCol;
     } mHubHdr;
     void fitHubHeader();   // Shortens the header line in steps until it fits its label

@@ -419,6 +419,7 @@ void SoundboardView::rebuildButtons()
             "addSample",
             SonoDrawableButton::ButtonStyle::ImageOnButtonBackground
     );
+    mAddSampleButton->setTitle(TRANS("Add sound"));
     std::unique_ptr<Drawable> imageAdd(
             Drawable::createFromImageData(BinaryData::plus_icon_svg, BinaryData::plus_icon_svgSize)
     );

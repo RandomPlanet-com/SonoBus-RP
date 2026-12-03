@@ -2143,9 +2143,23 @@ void TextEditor::setEscapeAndReturnKeysConsumed (bool shouldBeConsumed) noexcept
 
 bool TextEditor::keyPressed (const KeyPress& key)
 {
-    if (isReadOnly() && key != KeyPress ('c', ModifierKeys::commandModifier, 0)
-                     && key != KeyPress ('a', ModifierKeys::commandModifier, 0))
-        return false;
+    // Read-only text can still be read: arrows, Home/End, Page Up/Down (with Ctrl or
+    // Shift) move the caret so screen readers follow it; copy and select-all work.
+    // Nothing that changes the text gets through.
+    if (isReadOnly())
+    {
+        const auto code = key.getKeyCode();
+        const bool moves = code == KeyPress::leftKey || code == KeyPress::rightKey
+                        || code == KeyPress::upKey   || code == KeyPress::downKey
+                        || code == KeyPress::homeKey || code == KeyPress::endKey
+                        || code == KeyPress::pageUpKey || code == KeyPress::pageDownKey;
+        const bool reading = (moves && ! key.getModifiers().isAltDown())
+                          || key == KeyPress ('c', ModifierKeys::commandModifier, 0)
+                          || key == KeyPress ('a', ModifierKeys::commandModifier, 0);
+
+        if (! reading || ! isEnabled())
+            return false;
+    }
 
     if (! TextEditorKeyMapper<TextEditor>::invokeKeyFunction (*this, key))
     {
@@ -2695,7 +2709,11 @@ class TextEditor::EditorAccessibilityHandler final : public AccessibilityHandler
 public:
     explicit EditorAccessibilityHandler (TextEditor& textEditorToWrap)
         : AccessibilityHandler (textEditorToWrap,
-                                textEditorToWrap.isReadOnly() ? AccessibilityRole::staticText : AccessibilityRole::editableText,
+                                // A read-only box you can Tab to (release notes, chat history) is still an
+                                // edit field to screen readers, marked read-only, so JAWS and NVDA read its
+                                // text and let you arrow through it. Only boxes that can't take focus are static text.
+                                (textEditorToWrap.isReadOnly() && ! textEditorToWrap.getWantsKeyboardFocus())
+                                    ? AccessibilityRole::staticText : AccessibilityRole::editableText,
                                 {},
                                 { std::make_unique<TextEditorTextInterface> (textEditorToWrap) }),
           textEditor (textEditorToWrap)

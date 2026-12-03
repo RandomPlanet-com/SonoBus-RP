@@ -28,6 +28,7 @@ SuggestNewGroupView::SuggestNewGroupView(SonobusAudioProcessor& proc) :  smallLN
     mGroupStaticLabel->setColour(Label::textColourId, Colour(0xeeffffff));
 
     mGroupEditor = std::make_unique<TextEditor>("group");
+    mGroupEditor->setTitle(TRANS("Group name"));
     mGroupEditor->setFont(Font(16, Font::plain));
     mGroupEditor->setColour(Label::textColourId, Colour(0xeeffffff));
     mGroupEditor->setMultiLine(false);
@@ -39,6 +40,7 @@ SuggestNewGroupView::SuggestNewGroupView(SonobusAudioProcessor& proc) :  smallLN
     mGroupPassStaticLabel->setColour(Label::textColourId, Colour(0xeeffffff));
 
     mGroupPassEditor = std::make_unique<TextEditor>("passwd");
+    mGroupPassEditor->setTitle(TRANS("Password"));
     mGroupPassEditor->setFont(Font(14, Font::plain));
     mGroupPassEditor->setColour(Label::textColourId, Colour(0xeeffffff));
     mGroupPassEditor->setTextToShowWhenEmpty(TRANS("optional"), Colour(0x44ffffff));

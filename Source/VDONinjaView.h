@@ -90,6 +90,7 @@ public:
         pushViewModeButton.addItem(TRANS("Push Only"), SonobusAudioProcessor::VideoLinkInfo::PushOnly);
         pushViewModeButton.addItem(TRANS("View Only"), SonobusAudioProcessor::VideoLinkInfo::ViewOnly);
         pushViewModeButton.addChoiceListener(this);
+        pushViewModeButton.setTitle(TRANS("Video mode"));
 
 
         copyLinkButton.setButtonText(TRANS("Copy Link"));
@@ -132,6 +133,7 @@ public:
         customInfoLabel.setMinimumHorizontalScale(1.0f);
 
         customFieldEditor.setFont(Font(14 * SonoLookAndFeel::getFontScale()));
+        customFieldEditor.setTitle(TRANS("Extra link options"));
         customFieldEditor.setTooltip(TRANS("Enter extra URL parameters here (separated with &), for more details see Advanced Options in the VDO.Ninja documentation"));
         customFieldEditor.setTextToShowWhenEmpty(TRANS("optional"), Colour(0x44ffffff));
         customFieldEditor.onTextChange = [this] () {
@@ -140,6 +142,7 @@ public:
         };
         
         urlEditor.setReadOnly(true);
+        urlEditor.setTitle(TRANS("Video link"));
         urlEditor.setCaretVisible(false);
         urlEditor.setFont(Font(14 * SonoLookAndFeel::getFontScale()));
 

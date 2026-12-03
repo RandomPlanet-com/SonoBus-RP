@@ -1059,6 +1059,7 @@ Font SonoLookAndFeel::getTextButtonFont (TextButton& button, int buttonHeight)
 Button* SonoLookAndFeel::createSliderButton (Slider&, const bool isIncrement)
 {
     TextButton * butt = new TextButton (isIncrement ? "+" : "-", {});
+    butt->setTitle (isIncrement ? TRANS("Increase") : TRANS("Decrease"));
     return butt;
 }
 
@@ -1192,6 +1193,7 @@ void SonoLookAndFeel::drawFileBrowserRow (Graphics& g, int width, int height,
 Button* SonoLookAndFeel::createFileBrowserGoUpButton()
 {
     DrawableButton* goUpButton = new DrawableButton ("up", DrawableButton::ImageOnButtonBackground);
+    goUpButton->setTitle (TRANS("Up one folder"));
 
     Path arrowPath;
     arrowPath.addArrow (Line<float> (50.0f, 100.0f, 50.0f, 0.0f), 40.0f, 100.0f, 50.0f);
@@ -1870,6 +1872,7 @@ Label* SonoBigTextLookAndFeel::createSliderTextBox (Slider& slider)
 Button* SonoBigTextLookAndFeel::createSliderButton (Slider&, const bool isIncrement)
 {
     TextButton * butt = new TextButton (isIncrement ? "+" : "-", {});
+    butt->setTitle (isIncrement ? TRANS("Increase") : TRANS("Decrease"));
     butt->setLookAndFeel(this);
     return butt;
 }
@@ -1938,6 +1941,7 @@ Label* SonoPanSliderLookAndFeel::createSliderTextBox (Slider& slider)
 Button* SonoPanSliderLookAndFeel::createSliderButton (Slider&, const bool isIncrement)
 {
     TextButton * butt = new TextButton (isIncrement ? "+" : "-", {});
+    butt->setTitle (isIncrement ? TRANS("Increase") : TRANS("Decrease"));
     butt->setLookAndFeel(this);
     return butt;
 }

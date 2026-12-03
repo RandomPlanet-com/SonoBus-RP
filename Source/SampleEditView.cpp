@@ -71,6 +71,7 @@ void SampleEditView::createNameInputs()
     addAndMakeVisible(mNameLabel.get());
 
     mNameInput = std::make_unique<TextEditor>("nameInput");
+    mNameInput->setTitle(TRANS("Sound name"));
     mNameInput->setText(initialName);
     mNameInput->onReturnKey = [this]() {
         submitDialog(false);
@@ -91,6 +92,7 @@ void SampleEditView::createFilePathInputs()
     addAndMakeVisible(mFilePathLabel.get());
 
     mFilePathInput = std::make_unique<TextEditor>("filePathInput");
+    mFilePathInput->setTitle(TRANS("Sound file"));
     mFilePathInput->setText(initialFilePath);
 #if JUCE_IOS || JUCE_ANDROID
     mFilePathInput->setReadOnly(true);
@@ -140,6 +142,7 @@ void SampleEditView::createColourInput()
 
     // Add colour picker button.
     auto customColourButton = std::make_unique<SonoDrawableButton>("colourPicker", DrawableButton::ButtonStyle::ImageOnButtonBackground);
+    customColourButton->setTitle(TRANS("Custom colour"));
     mColourPicker = std::make_unique<SoundSampleButtonColourPicker>(&selectedColour, customColourButton.get());
     mColourPicker->colourChangedCallback = [this]() {
         updateColourButtonCheckmark();
@@ -243,6 +246,7 @@ void SampleEditView::createLoopButton()
     for (const auto& l : labels) playbackCaptions.add(l);
 
     mLoopButton = std::make_unique<SonoMultiStateDrawableButton>("loop", std::move(loopImages), std::move(labels));
+    mLoopButton->setTitle(TRANS("Loop"));
     mLoopButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mLoopButton->setState(initialEndPlaybackBehaviour);
     mLoopButton->onStateChange = [this]() {
@@ -263,6 +267,7 @@ void SampleEditView::createReplayBehaviourButton()
     auto labels = std::vector<String>{TRANS("Replay"), TRANS("Continue")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mReplayBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("replayBehaviour", std::move(buttonImages), std::move(labels));
+    mReplayBehaviourButton->setTitle(TRANS("When pressed again while playing"));
     mReplayBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mReplayBehaviourButton->setState(initialReplayBehaviour);
     mReplayBehaviourButton->onStateChange = [this]() {
@@ -284,6 +289,7 @@ void SampleEditView::createPlaybackBehaviourButton()
     auto labels = std::vector<String>{TRANS("Simultaneous"), TRANS("Back to Back"), TRANS("Background")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mPlaybackBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("playbackBehaviour", std::move(imgs), std::move(labels));
+    mPlaybackBehaviourButton->setTitle(TRANS("Playback behaviour"));
     mPlaybackBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mPlaybackBehaviourButton->setState(initialPlaybackBehaviour);
     mPlaybackBehaviourButton->onStateChange = [this]() {
@@ -305,6 +311,7 @@ void SampleEditView::createButtonBehaviourButton()
     auto labels = std::vector<String>{TRANS("Toggle"), TRANS("Hold"), TRANS("1-shot")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mButtonBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("buttonBehaviour", std::move(imgs), std::move(labels));
+    mButtonBehaviourButton->setTitle(TRANS("Button behaviour"));
     mButtonBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mButtonBehaviourButton->setState(initialButtonBehaviour);
     mButtonBehaviourButton->onStateChange = [this]() {
@@ -348,6 +355,7 @@ void SampleEditView::createHotkeyInput()
 std::unique_ptr<SonoDrawableButton> SampleEditView::createColourButton(const int index)
 {
     auto colourButton = std::make_unique<SonoDrawableButton>("colour", DrawableButton::ButtonStyle::ImageOnButtonBackground);
+    colourButton->setTitle(TRANS("Colour") + " " + String(index + 1));
     colourButton->setColour(
             SonoTextButton::buttonColourId,
             Colour(BUTTON_COLOURS[index] | SoundboardButtonColors::DEFAULT_BUTTON_COLOUR_ALPHA)

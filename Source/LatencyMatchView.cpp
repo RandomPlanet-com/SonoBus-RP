@@ -17,6 +17,7 @@ LatencyMatchView::LatencyMatchView(SonobusAudioProcessor& proc) :  sonoSliderLNF
     mViewport->setViewedComponent(mRowsContainer.get(), false);
 
     mMainSlider = std::make_unique<Slider>(Slider::LinearBar,  Slider::TextBoxAbove);
+    mMainSlider->setTitle(TRANS("Latency to match, in milliseconds"));
     mMainSlider->setTextValueSuffix(" ms");
     //mMainSlider->getProperties().set ("noFill", true);
     mMainSlider->setScrollWheelEnabled(false);
@@ -32,6 +33,7 @@ LatencyMatchView::LatencyMatchView(SonobusAudioProcessor& proc) :  sonoSliderLNF
     mMainSliderLabel->setColour(Label::textColourId, Colour(0xeeffffff));
 
     mCloseButton = std::make_unique<SonoDrawableButton>("x", DrawableButton::ButtonStyle::ImageFitted);
+    mCloseButton->setTitle(TRANS("Close"));
     std::unique_ptr<Drawable> ximg(Drawable::createFromImageData(BinaryData::x_icon_svg, BinaryData::x_icon_svgSize));
     mCloseButton->setImages(ximg.get());
     mCloseButton->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
@@ -240,6 +242,7 @@ void LatencyMatchView::updatePeerSliders()
         String peerstr;
         peerstr << latinfo.sourceName << String(" -> ") << latinfo.destName;
         label->setText(peerstr, dontSendNotification);
+        slider->setTitle(latinfo.sourceName + " " + TRANS("to") + " " + latinfo.destName + " " + TRANS("latency"));
 
         peerSlidersBox.items.add(FlexItem(minButtonWidth, minitemheight, *slider).withMargin(1).withFlex(0));
     }

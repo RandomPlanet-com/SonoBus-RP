@@ -242,51 +242,105 @@ void AccessibilityHandler::notifyAccessibilityEvent (AccessibilityEvent eventTyp
         sendAccessibilityAutomationEvent (*this, event);
 }
 
-struct SpVoiceWrapper final : public DeletedAtShutdown
+// SonoBus RP: announcements go to the user's screen reader, in its own voice, never to the separate Windows (SAPI)
+// voice JUCE used here. JAWS: its automation object (SayString); NVDA, Narrator and others: a UI Automation
+// notification raised from the focused control (or the active window).
+namespace SonoScreenReaderSpeech
 {
-    SpVoiceWrapper()
+    static bool jawsSay (const String& text, bool interrupt)
     {
-        [[maybe_unused]] auto hr = voice.CoCreateInstance (ComTypes::CLSID_SpVoice);
+        if (FindWindowW (L"JFWUI2", nullptr) == nullptr)
+            return false;
 
-        jassert (SUCCEEDED (hr));
+        static IDispatch* jaws = nullptr;
+        static DISPID sayString = DISPID_UNKNOWN;
+
+        if (jaws == nullptr)
+        {
+            CLSID clsid;
+            if (FAILED (CLSIDFromProgID (L"FreedomSci.JawsApi", &clsid)))
+                return false;
+            if (FAILED (CoCreateInstance (clsid, nullptr, CLSCTX_ALL, IID_IDispatch, (void**) &jaws)) || jaws == nullptr)
+                return false;
+        }
+
+        if (sayString == DISPID_UNKNOWN)
+        {
+            LPOLESTR name = const_cast<LPOLESTR> (L"SayString");
+            if (FAILED (jaws->GetIDsOfNames (IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &sayString)))
+                return false;
+        }
+
+        BSTR bstr = SysAllocString (text.toWideCharPointer());
+        if (bstr == nullptr)
+            return false;
+
+        VARIANTARG args[2];
+        VariantInit (&args[0]);
+        VariantInit (&args[1]);
+        args[0].vt = VT_BOOL;   args[0].boolVal = interrupt ? VARIANT_TRUE : VARIANT_FALSE;
+        args[1].vt = VT_BSTR;   args[1].bstrVal = bstr;
+        DISPPARAMS params = { args, nullptr, 2, 0 };
+        VARIANT result;
+        VariantInit (&result);
+        const auto hr = jaws->Invoke (sayString, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &result, nullptr, nullptr);
+        VariantClear (&result);
+        SysFreeString (bstr);
+
+        if (FAILED (hr)) { sayString = DISPID_UNKNOWN; return false; }
+        return true;
     }
 
-    ~SpVoiceWrapper() override
+    static bool uiaNotify (const String& text, bool interrupt)
     {
-        clearSingletonInstance();
+        using RaiseNotification = HRESULT (WINAPI*) (IRawElementProviderSimple*, int /*NotificationKind*/, int /*NotificationProcessing*/, BSTR, BSTR);
+        static HMODULE uia = LoadLibraryW (L"UIAutomationCore.dll");
+        if (uia == nullptr)
+            return false;
+        static auto raise = (RaiseNotification) GetProcAddress (uia, "UiaRaiseNotificationEvent");
+        if (raise == nullptr)
+            return false;
+
+        Component* source = Component::getCurrentlyFocusedComponent();
+        if (source == nullptr || ! source->isShowing())
+            source = TopLevelWindow::getActiveTopLevelWindow();
+
+        for (auto* c = source; c != nullptr; c = c->getParentComponent())
+        {
+            auto* handler = c->getAccessibilityHandler();
+            if (handler == nullptr || handler->isIgnored())
+                continue;
+
+            auto* native = handler->getNativeImplementation();
+            if (native == nullptr)
+                continue;
+
+            ComSmartPtr<IRawElementProviderSimple> provider;
+            if (FAILED (native->QueryInterface (IID_PPV_ARGS (provider.resetAndGetPointerAddress()))) || provider == nullptr)
+                continue;
+
+            BSTR display = SysAllocString (text.toWideCharPointer());
+            BSTR activity = SysAllocString (L"SonoBusAnnouncement");
+            const auto hr = raise (provider, 4 /*NotificationKind_Other*/, interrupt ? 3 /*MostRecent*/ : 2 /*All*/, display, activity);
+            SysFreeString (display);
+            SysFreeString (activity);
+            return SUCCEEDED (hr);
+        }
+
+        return false;
     }
-
-    ComSmartPtr<ISpVoice> voice;
-
-    JUCE_DECLARE_SINGLETON (SpVoiceWrapper, false)
-};
-
-JUCE_IMPLEMENT_SINGLETON (SpVoiceWrapper)
-
+}
 
 void AccessibilityHandler::postAnnouncement (const String& announcementString, AnnouncementPriority priority)
 {
-    if (! areAnyAccessibilityClientsActive())
+    if (! areAnyAccessibilityClientsActive() || announcementString.trim().isEmpty())
         return;
 
-    if (auto* sharedVoice = SpVoiceWrapper::getInstance())
-    {
-        auto voicePriority = [priority]
-        {
-            switch (priority)
-            {
-                case AnnouncementPriority::low:    return SPVPRI_OVER;
-                case AnnouncementPriority::medium: return SPVPRI_NORMAL;
-                case AnnouncementPriority::high:   return SPVPRI_ALERT;
-            }
+    const bool interrupt = priority == AnnouncementPriority::high;
 
-            jassertfalse;
-            return SPVPRI_OVER;
-        }();
-
-        sharedVoice->voice->SetPriority (voicePriority);
-        sharedVoice->voice->Speak (announcementString.toWideCharPointer(), SPF_ASYNC, nullptr);
-    }
+    if (! SonoScreenReaderSpeech::jawsSay (announcementString, interrupt))
+        SonoScreenReaderSpeech::uiaNotify (announcementString, interrupt);
+    // Nothing else: never the separate Windows voice
 }
 
 //==============================================================================

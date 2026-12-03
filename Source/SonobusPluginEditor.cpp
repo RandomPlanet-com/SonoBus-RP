@@ -6,6 +6,8 @@
 
 #include "SbChooserCombo.h"
 #include "SonobusPluginProcessor.h"
+#include "SonoAccessibility.h"
+#include "ScreenReaderAnnouncer.h"
 #include "SonobusPluginEditor.h"
 #include "SonobusPlusVersion.h"
 
@@ -83,6 +85,7 @@ public:
     PatchMatrixView(SonobusAudioProcessor& p) : Component(), processor(p) {
         
         grid = std::make_unique<BeatToggleGrid>();
+        grid->setTitle(TRANS("Audio routing matrix"));
         grid->setDelegate(this);
         
         addAndMakeVisible(grid.get());
@@ -902,6 +905,8 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     mMainContainer = std::make_unique<Component>();
 
     mMainViewport = std::make_unique<Viewport>();
+    mMainViewport->setTitle(TRANS("Players"));
+    mMainViewport->setWantsKeyboardFocus(false);   // Tab goes straight to the controls inside, not to an empty stop
     mMainViewport->setViewedComponent(mMainContainer.get(), false);
 
     mMainContainer->addAndMakeVisible(mPeerContainer.get());
@@ -923,6 +928,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 #endif
 
     mChatButton = std::make_unique<SonoDrawableButton>("chat", DrawableButton::ButtonStyle::ImageOnButtonBackground);
+    mChatButton->setTitle(TRANS("Chat"));
     std::unique_ptr<Drawable> chatdotsimg(Drawable::createFromImageData(BinaryData::chat_dots_svg, BinaryData::chat_dots_svgSize));
     std::unique_ptr<Drawable> chatimg(Drawable::createFromImageData(BinaryData::chat_svg, BinaryData::chat_svgSize));
     mChatButton->setImages(chatimg.get(), nullptr, nullptr, nullptr, chatdotsimg.get());
@@ -966,6 +972,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     };
 
     mSoundboardButton = std::make_unique<SonoDrawableButton>("soundboard", DrawableButton::ButtonStyle::ImageOnButtonBackground);
+    mSoundboardButton->setTitle(TRANS("Soundboard"));
     std::unique_ptr<Drawable> soundboardimg(Drawable::createFromImageData(BinaryData::soundboard_svg, BinaryData::soundboard_svgSize));
     mSoundboardButton->setImages(soundboardimg.get());
     mSoundboardButton->onClick = [this]() {
@@ -1134,6 +1141,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 
     
     mIAAHostButton = std::make_unique<SonoDrawableButton>("iaa", DrawableButton::ButtonStyle::ImageFitted);
+    mIAAHostButton->setTitle(TRANS("Host app"));
     mIAAHostButton->addListener(this);
 
     
@@ -1484,6 +1492,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 
 #if (JUCE_WINDOWS || JUCE_LINUX)
         mMenuBar = std::make_unique<MenuBarComponent>(menuBarModel.get());
+        mMenuBar->setTitle(TRANS("Menu bar"));
         //mMenuBar->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         mMenuBar->setWantsKeyboardFocus(true);
         addAndMakeVisible(mMenuBar.get());
@@ -1513,6 +1522,11 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 
     // handles registering commands
     updateUseKeybindings();
+
+    // Keep whatever has keyboard focus scrolled into view, so screen readers
+    // never see the focused control as "offscreen".
+    SonoAccessibility::installFocusScroller();
+    setTitle(TRANS("SonoBus RP main window"));
         
     commandManager.commandStatusChanged();
     
@@ -2501,9 +2515,9 @@ void SonobusAudioProcessorEditor::buttonClicked (Button* buttonThatWasClicked)
             //mFileRecordingLabel->setText("Total: " + SonoUtility::durationToString(processor.getElapsedRecordTime(), true), dontSendNotification);
             mFileRecordingLabel->setText("", dontSendNotification);
 
-            //Timer::callAfterDelay(200, []() {
-            //    AccessibilityHandler::postAnnouncement(TRANS("Recording finished"), AccessibilityHandler::AnnouncementPriority::high);
-            //});
+            Timer::callAfterDelay(200, []() {
+                SonoAccessibility::announce(TRANS("Recording finished"), AccessibilityHandler::AnnouncementPriority::high);
+            });
 
 
             if (processor.getRecordFinishOpens()) {
@@ -3785,6 +3799,11 @@ void SonobusAudioProcessorEditor::componentParentHierarchyChanged (Component& co
     }
 }
 
+std::unique_ptr<ComponentTraverser> SonobusAudioProcessorEditor::createKeyboardFocusTraverser()
+{
+    return std::make_unique<SonoAccessibility::ScrollingKeyboardFocusTraverser>();
+}
+
 bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
 {
     DBG("Got key: " << key.getTextCharacter() << "  isdown: " << (key.isCurrentlyDown() ? 1 : 0) << " keycode: " << key.getKeyCode() << " pcode: " << (int)'p');
@@ -3792,7 +3811,20 @@ bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
     mAltReleaseShouldAct = false; // reset alt check
     bool gotone = false;
 
-    if (key.isKeyCurrentlyDown('T') && !processor.getDisableKeyboardShortcuts()) {
+    // Ctrl+Alt+Shift+P: speak ping and latency. Also handled here, in case the key reaches the window without
+    // going through the command's key mapping.
+    if (key == KeyPress('p', ModifierKeys(ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier), 0)
+        && !processor.getDisableKeyboardShortcuts()) {
+        commandManager.invokeDirectly(SonobusCommands::SpeakConnectionStatus, false);
+        return true;
+    }
+
+    // Only plain T: don't trigger push-to-talk on Ctrl/Alt/Cmd + T, which screen readers
+    // and other software use as their own shortcuts.
+    const auto mods = ModifierKeys::getCurrentModifiers();
+    const bool plainKey = !(mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown());
+
+    if (plainKey && key.isKeyCurrentlyDown('T') && !processor.getDisableKeyboardShortcuts()) {
         if (!mPushToTalkKeyDown) {
             DBG("T press");
             // mute others, send self
@@ -3927,6 +3959,9 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
         settingsCalloutBox = & CallOutBox::launchAsynchronously (std::move(wrap), bounds , dw, false);
         if (CallOutBox * box = dynamic_cast<CallOutBox*>(settingsCalloutBox.get())) {
             box->setDismissalMouseClicksAreAlwaysConsumed(true);
+            box->setTitle(TRANS("Settings"));
+            // When settings close, put keyboard focus back on the Settings button
+            SonoAccessibility::returnFocusWhenClosed(*box, *mSettingsButton);
         }
 
         settingsClosedTimestamp = 0;
@@ -4439,7 +4474,9 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
 
             //mChatView->addNewChatMessage(SBChatEvent(SBChatEvent::SystemType, "", "", "", "", statstr));
 
-            //AccessibilityHandler::postAnnouncement(TRANS("Disconnected"), AccessibilityHandler::AnnouncementPriority::high);
+            if (statstr.isNotEmpty()) {
+                SonoAccessibility::announce(statstr, AccessibilityHandler::AnnouncementPriority::high);
+            }
 
 
             // A lost connection keeps the stage and its list; the next join compares against it.
@@ -4477,6 +4514,7 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
                 if (mRosterGroup != ev.group && !mChatView->isVisible()) {
                     showChatPanel(true, false);   // the window keeps its size
                     resized();
+                    SonoAccessibility::announce(statstr, AccessibilityHandler::AnnouncementPriority::high);
                 }
                 if (!alreadyConfirmed) {
                     flushJoinHold(false);
@@ -4577,7 +4615,9 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
                 statstr = TRANS("Failed to leave stage: ") + ev.message;
             }
 
-            //AccessibilityHandler::postAnnouncement(statstr, AccessibilityHandler::AnnouncementPriority::high);
+            if (statstr.isNotEmpty()) {
+                SonoAccessibility::announce(statstr, AccessibilityHandler::AnnouncementPriority::high);
+            }
 
             mChatView->addNewChatMessage(SBChatEvent(SBChatEvent::SystemType, ev.group, "", "", "", statstr));
 
@@ -4598,6 +4638,12 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
             mConnectView->updatePublicGroups();
         }
         else if (ev.type == ClientEvent::PeerJoinEvent) {
+            // A short spoken notice (not a chat message, which was too noisy for screen readers).
+            // Skipped in public groups, where people come and go a lot.
+            if (!currConnectionInfo.groupIsPublic) {
+                SonoAccessibility::announce(ev.user + " " + TRANS("joined"), AccessibilityHandler::AnnouncementPriority::low);
+            }
+
             DBG("Peer " << ev.user << "joined doing full update");
 
             if (ev.user != processor.getHubPeerUsername()) {   // The hub is not a person
@@ -4628,6 +4674,10 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
             }
 
             mPeerContainer->peerLeftGroup(ev.group, ev.user);
+
+            if (!currConnectionInfo.groupIsPublic) {
+                SonoAccessibility::announce(ev.user + " " + TRANS("left"), AccessibilityHandler::AnnouncementPriority::low);
+            }
 
             updatePeerState(true);
             updateState(false);
@@ -5863,6 +5913,9 @@ void SonobusAudioProcessorEditor::updateLayout()
 
 void SonobusAudioProcessorEditor::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
+    // pop tips are visual only; also speak them for screen reader users
+    SonoAccessibility::announce(message);
+
     if (!popTip) {
         popTip = std::make_unique<BubbleMessageComponent>();
     }
@@ -6399,8 +6452,8 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
             info.addDefaultKeypress ('-', ModifierKeys::commandModifier);
             break;
         case SonobusCommands::ChatToggle:
-            info.setInfo (TRANS("Show/Hide Chat"),
-                          TRANS("Show or hide chat area"),
+            info.setInfo (TRANS("Focus Chat Messages"),
+                          TRANS("Open chat if not visible and focus the message display area"),
                           TRANS("Popup"), 0);
             info.setActive(true);
             if (useKeybindings) {
@@ -6577,6 +6630,62 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
                 info.addDefaultKeypress ('s', ModifierKeys::commandModifier | ModifierKeys::altModifier);
             }
             break;
+        case SonobusCommands::FocusChatInput:
+            info.setInfo (TRANS("Focus Chat Input"),
+                          TRANS("Open chat if not visible and focus the message input"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('y', ModifierKeys::commandModifier | ModifierKeys::altModifier);
+            }
+            break;
+        case SonobusCommands::HideChatView:
+            info.setInfo (TRANS("Hide Chat"),
+                          TRANS("Hide the chat panel"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('y', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+            }
+            break;
+        case SonobusCommands::ToggleChatAnnouncements:
+            info.setInfo (TRANS("Toggle Chat Announcements"),
+                          TRANS("Turn screen reader announcements of new chat messages on or off"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('a', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+            }
+            break;
+        case SonobusCommands::SpeakConnectionStatus:
+            info.setInfo (TRANS("Speak Ping and Latency"),
+                          TRANS("Speak your ping and latency on the stage with the screen reader"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('p', ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier);
+            }
+            break;
+        case SonobusCommands::ReadChatMessage1:
+        case SonobusCommands::ReadChatMessage2:
+        case SonobusCommands::ReadChatMessage3:
+        case SonobusCommands::ReadChatMessage4:
+        case SonobusCommands::ReadChatMessage5:
+        case SonobusCommands::ReadChatMessage6:
+        case SonobusCommands::ReadChatMessage7:
+        case SonobusCommands::ReadChatMessage8:
+        case SonobusCommands::ReadChatMessage9:
+        {
+            int nth = (int) cmdID - (int) SonobusCommands::ReadChatMessage1 + 1;
+            info.setInfo (TRANS("Read Chat Message") + " " + String(nth),
+                          TRANS("Speak a recent chat message with the screen reader (1 is the newest)"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('0' + nth, ModifierKeys::altModifier);
+            }
+            break;
+        }
 
     }
 }
@@ -6618,6 +6727,13 @@ void SonobusAudioProcessorEditor::getAllCommands (Array<CommandID>& cmds) {
     cmds.add(SonobusCommands::VDONinjaVideoLink);
     cmds.add(SonobusCommands::SuggestNewGroup);
 
+    cmds.add(SonobusCommands::ToggleChatAnnouncements);
+    cmds.add(SonobusCommands::FocusChatInput);
+    cmds.add(SonobusCommands::HideChatView);
+    for (int i = SonobusCommands::ReadChatMessage1; i <= SonobusCommands::ReadChatMessage9; ++i) {
+        cmds.add(i);
+    }
+    cmds.add(SonobusCommands::SpeakConnectionStatus);
 }
 
 bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
@@ -6725,8 +6841,29 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
 
             break;
         case SonobusCommands::ChatToggle:
-            showChatPanel(!mChatView->isVisible());
-            resized();
+            if (mChatView) {
+                if (!mChatView->isVisible()) {
+                    showChatPanel(true);
+                    resized();
+                }
+                mChatView->setFocusToMessageDisplay();
+            }
+            break;
+        case SonobusCommands::FocusChatInput:
+            if (mChatView) {
+                if (!mChatView->isVisible()) {
+                    showChatPanel(true);
+                    resized();
+                }
+                mChatView->setFocusToChat();
+            }
+            break;
+        case SonobusCommands::HideChatView:
+            if (mChatView && mChatView->isVisible()) {
+                showChatPanel(false);
+                resized();
+                ScreenReaderAnnouncer::announce(this, TRANS("Chat hidden"), true);
+            }
             break;
         case SonobusCommands::SoundboardToggle:
             showSoundboardPanel(!mSoundboardView->isVisible());
@@ -6782,6 +6919,37 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
         case SonobusCommands::ZoomOut: applyUiScale(jmax(kMinUiScale, processor.getLastUiScale() - kUiScaleStep)); break;
         case SonobusCommands::SuggestNewGroup:
             if (!processor.isHostedMixModeEnabled()) showSuggestGroupView(true);   // Hidden on a hub
+            break;
+        case SonobusCommands::ToggleChatAnnouncements:
+            if (mChatView) {
+                bool newval = !mChatView->getAnnounceMessages();
+                mChatView->setAnnounceMessages(newval);
+                mChatView->announce(newval ? TRANS("Chat announcements on") : TRANS("Chat announcements off"), true);
+            }
+            break;
+        case SonobusCommands::ReadChatMessage1:
+        case SonobusCommands::ReadChatMessage2:
+        case SonobusCommands::ReadChatMessage3:
+        case SonobusCommands::ReadChatMessage4:
+        case SonobusCommands::ReadChatMessage5:
+        case SonobusCommands::ReadChatMessage6:
+        case SonobusCommands::ReadChatMessage7:
+        case SonobusCommands::ReadChatMessage8:
+        case SonobusCommands::ReadChatMessage9:
+            if (mChatView) {
+                mChatView->readRecentMessage((int) info.commandID - (int) SonobusCommands::ReadChatMessage1 + 1);
+            }
+            break;
+        case SonobusCommands::SpeakConnectionStatus:
+            {
+                // A short wait, so the screen reader has finished with the key press before it speaks
+                Component::SafePointer<SonobusAudioProcessorEditor> safe(this);
+                Timer::callAfterDelay(250, [safe]() {
+                    if (safe == nullptr || ! safe->mPeerContainer) return;
+                    safe->mPeerContainer->updatePeerViews();   // fresh figures, not the last timer tick's
+                    ScreenReaderAnnouncer::announce(safe.getComponent(), safe->mPeerContainer->getSpokenConnectionStatus(), true);
+                });
+            }
             break;
 
         default:
@@ -6880,6 +7048,7 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleAllMonitorDelay);
             break;
         case MenuGroupIndex:
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::SpeakConnectionStatus);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::CopyGroupLink);
             if (!parent.processor.isHostedMixModeEnabled()) {   // Stock direct-connect features, meaningless on a hub
                 retval.addCommandItem (&parent.commandManager, SonobusCommands::GroupLatencyMatch);
@@ -6900,6 +7069,8 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             break;
         case MenuViewIndex:
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ChatToggle);
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::FocusChatInput);
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::HideChatView);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::SoundboardToggle);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleFullInfoView);
             if (JUCEApplicationBase::isStandaloneApp()) {

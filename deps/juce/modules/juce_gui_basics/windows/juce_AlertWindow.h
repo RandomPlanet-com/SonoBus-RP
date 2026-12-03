@@ -555,6 +555,8 @@ protected:
     /** @internal */
     void lookAndFeelChanged() override;
     /** @internal */
+    void visibilityChanged() override;
+    /** @internal */
     void userTriedToCloseWindow() override;
     /** @internal */
     int getDesktopWindowStyleFlags() const override;

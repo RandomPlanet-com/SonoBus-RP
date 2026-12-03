@@ -29,6 +29,7 @@ public:
         sonoSliderLNF.textJustification = Justification::centredLeft;
 
         sendSlider.setName("revsend");
+        sendSlider.setTitle(TRANS("Reverb send"));
         //sendSlider.setRange(0.0f, 500.0f, 0.1);
         //sendSlider.setSkewFactor(0.4);
         //sendSlider.setTextValueSuffix(" dB");

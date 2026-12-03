@@ -192,6 +192,7 @@ void AlertWindow::addTextEditor (const String& name,
     addAndMakeVisible (ed);
     ed->setText (initialContents);
     ed->setCaretPosition (initialContents.length());
+    ed->setTitle (onScreenLabel.isNotEmpty() ? onScreenLabel : name);   // SonoBus RP: screen readers say what the field is for
     textboxNames.add (onScreenLabel);
 
     updateLayout (false);
@@ -228,6 +229,7 @@ void AlertWindow::addComboBox (const String& name,
 
     addAndMakeVisible (cb);
     cb->setSelectedItemIndex (0);
+    cb->setTitle (onScreenLabel.isNotEmpty() ? onScreenLabel : name);   // SonoBus RP: screen readers say what the choice is for
 
     comboBoxNames.add (onScreenLabel);
     updateLayout (false);
@@ -554,6 +556,15 @@ bool AlertWindow::keyPressed (const KeyPress& key)
         return true;
     }
 
+    // SonoBus RP: Space presses the button the keyboard is on, as screen reader users expect
+    if (key.isKeyCode (KeyPress::spaceKey) && ! key.getModifiers().isAnyModifierKeyDown())
+        for (auto* b : buttons)
+            if (b->hasKeyboardFocus (false))
+            {
+                b->triggerClick();
+                return true;
+            }
+
     if (key.isKeyCode (KeyPress::returnKey) && buttons.size() == 1)
     {
         buttons.getUnchecked (0)->triggerClick();
@@ -697,7 +708,36 @@ ScopedMessageBox AlertWindow::showScopedAsync (const MessageBoxOptions& options,
 //==============================================================================
 std::unique_ptr<AccessibilityHandler> AlertWindow::createAccessibilityHandler()
 {
-    return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::dialogWindow);
+    // The message is drawn, not a component, so screen readers can't find it: give it to them
+    // as the dialog's description, and speak it shortly after the window appears (below).
+    struct AlertAccessibilityHandler final : public AccessibilityHandler
+    {
+        explicit AlertAccessibilityHandler (AlertWindow& w)
+            : AccessibilityHandler (w, AccessibilityRole::dialogWindow), window (w) {}
+
+        String getDescription() const override  { return window.text; }
+
+        AlertWindow& window;
+    };
+
+    return std::make_unique<AlertAccessibilityHandler> (*this);
+}
+
+void AlertWindow::visibilityChanged()
+{
+    TopLevelWindow::visibilityChanged();
+
+    if (isVisible() && text.isNotEmpty())
+    {
+        // After the screen reader has said the window's name and the focused button.
+        Component::SafePointer<AlertWindow> safe (this);
+        Timer::callAfterDelay (400, [safe]
+        {
+            if (safe != nullptr && safe->isShowing())
+                AccessibilityHandler::postAnnouncement (safe->text,
+                                                        AccessibilityHandler::AnnouncementPriority::high);
+        });
+    }
 }
 
 } // namespace juce

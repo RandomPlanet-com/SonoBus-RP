@@ -696,7 +696,9 @@ public:
         return comboBox.isPopupActive() ? state.withExpanded() : state.withCollapsed();
     }
 
-    String getTitle() const override  { return comboBox.getText(); }
+    // SonoBus RP: use the combo box's name when it has one (as later JUCE versions do), so a
+    // screen reader says "Genre, combo box, All genres" rather than the value twice.
+    String getTitle() const override  { return comboBox.getTitle().isNotEmpty() ? comboBox.getTitle() : comboBox.getText(); }
     String getHelp() const override   { return comboBox.getTooltip(); }
 
 private:

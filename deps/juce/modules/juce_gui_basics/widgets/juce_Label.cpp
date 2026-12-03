@@ -228,6 +228,13 @@ void Label::showEditor()
         editor->setText (getText(), false);
         editor->setKeyboardType (keyboardType);
         editor->addListener (this);
+
+        // SonoBus RP: the text box takes the label's name before it gets focus, so a screen
+        // reader says "Instrument, edit" rather than just "edit".
+        if (editor->getTitle().isEmpty())
+            editor->setTitle (getTitle().isNotEmpty() ? getTitle()
+                                                      : (getParentComponent() != nullptr ? getParentComponent()->getTitle() : String()));
+
         editor->grabKeyboardFocus();
 
         if (editor == nullptr) // may be deleted by a callback

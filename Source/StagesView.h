@@ -108,6 +108,11 @@ private:
     juce::TableHeaderComponent mHeader;
     std::unique_ptr<ExpandAllButton> mExpandAll;   // the header cell above the open arrows
     juce::TreeView mTree;
+    // Enter on a stage joins it, like a double-click (the tree would only open or close it)
+    struct TreeKeys : public juce::KeyListener {
+        std::function<bool(const juce::KeyPress&)> onKey;
+        bool keyPressed(const juce::KeyPress& k, juce::Component*) override { return onKey && onKey(k); }
+    } mTreeKeys;
     std::unique_ptr<juce::TreeViewItem> mRoot;
     juce::Rectangle<int> mFooter;
 

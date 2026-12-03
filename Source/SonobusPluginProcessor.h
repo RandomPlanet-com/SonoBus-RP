@@ -1135,6 +1135,10 @@ public:
     bool getChatUseFixedWidthFont() const { return mChatUseFixedWidthFont; }
     void setChatFontSizeOffset(int offset) { mChatFontSizeOffset = offset;}
     int getChatFontSizeOffset() const { return mChatFontSizeOffset; }
+
+    // screen reader announcements of incoming chat messages
+    void setChatAnnounceMessages(bool flag) { mChatAnnounceMessages = flag; }
+    bool getChatAnnounceMessages() const { return mChatAnnounceMessages; }
     Array<SBChatEvent, CriticalSection> & getAllChatEvents() { return mAllChatEvents; }
     // Chat belongs to one stage. The chat of other stages is kept aside in memory, never on disk.
     String sbChatStageKey() const;   // the stage new chat lines belong to, empty when in none
@@ -1494,6 +1498,7 @@ private:
     bool mLastChatShown = false;
     bool mChatUseFixedWidthFont = false;
     int mChatFontSizeOffset = 0;
+    bool mChatAnnounceMessages = true;
     // chat message storage, thread-safe
     SBChatEventList mAllChatEvents;
     void sbChatSetStage(const String & key);

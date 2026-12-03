@@ -44,6 +44,7 @@ public:
         timeLabel.setJustificationType(Justification::centredLeft);
 
         autoModeChoice.addChoiceListener(this);
+        autoModeChoice.setTitle(TRANS("Delay measurement"));
         autoModeChoice.addItem(TRANS("One-way"), 0);
         autoModeChoice.addItem(TRANS("Round-trip"), 1);
         autoModeChoice.setSelectedItemIndex(0);

@@ -193,6 +193,8 @@ public:
         releaseNotesEditor.setMultiLine (true);
         releaseNotesEditor.setReadOnly (true);
         releaseNotesEditor.setText (releaseNotes);
+        releaseNotesEditor.setSelectAllWhenFocused (false);   // Tab in and read from the first line
+        releaseNotesEditor.setCaretPosition (0);
         addAndMakeVisible (releaseNotesEditor);
 
         addAndMakeVisible (chooseButton);
@@ -215,6 +217,18 @@ public:
         appIcon = Drawable::createFromImageData (BinaryData::sonobus_logo_96_png,
                                                   BinaryData::sonobus_logo_96_pngSize);
         lookAndFeelChanged();
+
+        // Keyboard and screen readers: Tab moves through the buttons and the notes,
+        // and the notes field and buttons say what they are
+        setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+        setWantsKeyboardFocus (false);
+        releaseNotesLabel.setAccessible (false);   // the notes field carries this name
+        releaseNotesEditor.setTitle (TRANS("Release notes"));
+        releaseNotesEditor.setExplicitFocusOrder (4);
+        installButton.setExplicitFocusOrder (1);
+        chooseButton.setExplicitFocusOrder (2);
+        cancelButton.setExplicitFocusOrder (3);
+        for (auto* b : { &installButton, &chooseButton, &cancelButton }) b->setWantsKeyboardFocus (true);
 
         setSize (560, 340);
     }
@@ -280,8 +294,24 @@ public:
 
         content->setParentWindow (dialog.get());
         dialog->enterModalState (true, nullptr, true);
+        dialog->setTitle (options.dialogTitle);
+        Component::SafePointer<UpdateDialog> safe (content);
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->focusFirstButton(); });
 
         return dialog;
+    }
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if (key == KeyPress::escapeKey) { exitModalStateWithResult (-1); return true; }
+        return false;
+    }
+
+    // The first button, so the screen reader starts in the window and Enter works
+    void focusFirstButton()
+    {
+        Component* first = installButton.isVisible() ? (Component*) &installButton : (Component*) &chooseButton;
+        first->grabKeyboardFocus();
     }
 
 private:
