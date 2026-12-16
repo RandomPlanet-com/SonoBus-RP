@@ -4538,6 +4538,19 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
             return;
         }
 
+        // Receivers show a chat under its 'from' field, so forward it only when 'from' is the sender's own
+        // name: its join name, or the name it is shown under on the stage. Otherwise any member could sign a
+        // chat as another player, or as "Hub".
+        {
+            std::string shown;
+            { std::lock_guard<std::mutex> vl(sender->verLock); shown = sender->shownName; }
+            if (from != sender->userName && (shown.empty() || from != shown)) {
+                connLog("chat-refused", hubSockaddrInToString(sa_in), sender->userName, "",
+                        "chat signed '" + from + "' is not this player's name (not forwarded)", true);
+                return;
+            }
+        }
+
         int forwarded = 0;
         for (auto& listener : snap) {
             if (!listener || listener->id == sender->id || !listener->active) continue;
