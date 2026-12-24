@@ -324,6 +324,7 @@ int32_t decoder_decode(void *dec,
 bool decoder_dosetformat(decoder *c, aoo_format_opus& f){
     if (c->state){
         opus_multistream_decoder_destroy(c->state);
+        c->state = nullptr;   // never left pointing at the freed decoder when the new format is refused
     }
     int error = 0;
     // setup channel mapping

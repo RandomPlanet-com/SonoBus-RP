@@ -34,6 +34,7 @@ struct ChannelGroupParams
 
     ValueTree getChannelLayoutValueTree();
     void setFromChannelLayoutValueTree(const ValueTree & layoutval);
+    void clampChannelRange();
 
     // group info
     String name;

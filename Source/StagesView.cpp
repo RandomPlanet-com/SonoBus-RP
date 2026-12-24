@@ -39,10 +39,18 @@ const char* const kReleasedUrl = "https://randomplanet.com/wp-content/uploads/si
 float fontScale() { return SonoLookAndFeel::getFontScale(); }
 juce::String dot() { return juce::String::fromUTF8(" \xc2\xb7 "); }
 
+constexpr int kMaxListBytes = 2 * 1024 * 1024;   // the most the directory's answer may be
+
 // The directory may move: it can name a new address, accepted only as https on randomplanet.com.
 bool acceptableForward(const juce::String& u) {
-    if (! u.startsWith("https://")) return false;
-    const juce::String host = u.fromFirstOccurrenceOf("https://", false, false).upToFirstOccurrenceOf("/", false, false).toLowerCase();
+    // Strict on purpose: host of letters, digits, dots and hyphens only, then an optional plain path. A "?", "#", "@",
+    // ":" or white space would let another host or extra text through.
+    if (!u.startsWith("https://") || u.length() > 200) return false;
+    const juce::String rest = u.substring(8);
+    const juce::String host = rest.upToFirstOccurrenceOf("/", false, false);
+    const juce::String path = rest.fromFirstOccurrenceOf("/", true, false);
+    if (host.isEmpty() || !host.containsOnly("abcdefghijklmnopqrstuvwxyz0123456789.-") || host.startsWithChar('.') || host.startsWithChar('-')) return false;
+    if (!path.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-")) return false;
     return host == "randomplanet.com" || host.endsWith(".randomplanet.com");
 }
 
@@ -187,7 +195,7 @@ private:
         status = 0;
        #if JUCE_LINUX
         int rc = 0;
-        const juce::String out = runCurl({ "curl", "-sS", "--connect-timeout", "4", "--max-time", "6", "-w", "\n%{http_code}", url }, rc);
+        const juce::String out = runCurl({ "curl", "-sS", "--connect-timeout", "4", "--max-time", "6", "--max-filesize", "2097152", "-w", "\n%{http_code}", url }, rc);
         if (rc != 0) return {};
         status = out.fromLastOccurrenceOf("\n", false, false).trim().getIntValue();
         return out.upToLastOccurrenceOf("\n", false, false);
@@ -201,7 +209,9 @@ private:
         juce::String body;
         if (! threadShouldExit() && in.connect(nullptr)) {
             status = in.getStatusCode();
-            body = in.readEntireStreamAsString();
+            juce::MemoryBlock mb;   // a list is a few hundred kB at most: never read without end
+            in.readIntoMemoryBlock(mb, kMaxListBytes + 1);
+            body = mb.toString();
         }
         {
             const juce::ScopedLock l(streamLock);
@@ -216,7 +226,7 @@ private:
         releasedAt = juce::Time::currentTimeMillis();
         int status = 0;
         const juce::String body = httpGet(kReleasedUrl, status);
-        const juce::var v = status == 200 ? juce::JSON::parse(body) : juce::var();
+        const juce::var v = status == 200 && body.getNumBytesAsUTF8() <= (size_t) kMaxListBytes ? juce::JSON::parse(body) : juce::var();
         if (! v.isObject()) return;
         std::map<juce::String, juce::String> got;
         const std::pair<const char*, const char*> channels[] = { { "Mac", "sbplus-hub" }, { "Linux", "sbplus-hub-linux" }, { "Windows", "sbplus-hub-win" } };
@@ -240,7 +250,7 @@ private:
         juce::String body;
         if (standIn.isNotEmpty()) { body = juce::File(standIn).loadFileAsString(); status = 200; }
         else body = httpGet(from + "stages" + (wantTest.load() ? "?test=1" : ""), status);
-        const juce::var v = status == 200 ? juce::JSON::parse(body) : juce::var();
+        const juce::var v = status == 200 && body.getNumBytesAsUTF8() <= (size_t) kMaxListBytes ? juce::JSON::parse(body) : juce::var();
         const auto* arr = v["stages"].getArray();
         if (arr == nullptr) {
             const juce::ScopedLock l(lock);

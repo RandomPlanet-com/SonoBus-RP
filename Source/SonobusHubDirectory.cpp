@@ -17,8 +17,14 @@ std::string jsonText(const std::string& s) { return juce::JSON::toString(juce::v
 
 // The directory may move: it can name a new address, accepted only as https on randomplanet.com.
 bool acceptableForward(const juce::String& u) {
-    if (!u.startsWith("https://")) return false;
-    const juce::String host = u.fromFirstOccurrenceOf("https://", false, false).upToFirstOccurrenceOf("/", false, false).toLowerCase();
+    // Strict on purpose: host of letters, digits, dots and hyphens only, then an optional plain path. A "?", "#", "@",
+    // ":" or white space would let another host or extra text through.
+    if (!u.startsWith("https://") || u.length() > 200) return false;
+    const juce::String rest = u.substring(8);
+    const juce::String host = rest.upToFirstOccurrenceOf("/", false, false);
+    const juce::String path = rest.fromFirstOccurrenceOf("/", true, false);
+    if (host.isEmpty() || !host.containsOnly("abcdefghijklmnopqrstuvwxyz0123456789.-") || host.startsWithChar('.') || host.startsWithChar('-')) return false;
+    if (!path.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-")) return false;
     return host == "randomplanet.com" || host.endsWith(".randomplanet.com");
 }
 

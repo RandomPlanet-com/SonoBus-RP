@@ -4497,6 +4497,11 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
             return;
         }
         if (!blob || blobSize <= 0) return;
+        if (!hubLayoutIsSane((const char*)blob, (size_t)blobSize)) {   // never passed on: players index audio buffers with it
+            static std::atomic<int> badLayouts{0};
+            if (badLayouts.fetch_add(1) < 5) std::cout << "[HUB-CLAY] dropped a channel layout with out-of-range values from '" << sender->userName << "'\n";
+            return;
+        }
 
         // Cache so newly-joining listeners get the layout immediately when
         // their feed is allocated (otherwise they'd miss layouts broadcast
@@ -5205,6 +5210,7 @@ int32_t SonobusHubServer::hub_sink_event_handler(void* user, const aoo_event** e
                                                        aoo_opt_userformat,
                                                        ubuf, sizeof(ubuf));
         if (ulen > 0 && ulen <= (int32_t)sizeof(ubuf)) {
+            if (!hubLayoutIsSane(ubuf, (size_t) ulen)) continue;   // out-of-range layout: not kept, not passed on
             // Unchanged blob -> nothing to push (each push re-sends /format to every listener)
             if (peerPtr->userformatBlob.size() == (size_t) ulen
                 && std::equal(peerPtr->userformatBlob.begin(), peerPtr->userformatBlob.end(), ubuf)) {
@@ -7744,9 +7750,14 @@ void SonobusHubServer::networkRecvThread() {
                         }
                         std::cout << "[HUB-ISOLATE] sink msg #" << un
                                   << " from UNMATCHED addr " << srcStr
-                                  << " — legacy dispatch fallback\n";
+                                  << " — dropped\n";
                         connLog("udp-unknown", srcStr, "", "", "audio/sink datagram from an address that is not a peer", true);   
                     }
+                    // Audio and its control messages are taken only from a player's own address. Anything else is
+                    // dropped here: handed to the players' sinks it could add a stream to every one of them.
+                    // SB_HUB_UNMATCHED_FALLBACK=1 (test aid) brings back the old hand-over to every sink.
+                    static const int legacyFallback = hub_tap_int("SB_HUB_UNMATCHED_FALLBACK", 0);
+                    if (legacyFallback)
                     for (auto& peer : snap) {
                         if (!peer->active || !peer->sink) continue;
 
@@ -7781,8 +7792,10 @@ void SonobusHubServer::networkRecvThread() {
                 // Dispatch AOO_TYPE_SOURCE messages (e.g., client oursink inviting our per-feed source, or sending
                 // /ping back to us) into the matching feed source. Iterate all peers' outFeeds and forward by source
                 // id. Per-peer outFeedsLock still acquired here (cheap, contention only against allocateOrUpdateFeed).
+                // Only a player's own address may speak to the feeds the hub sends that player.
                 for (auto& peer : snap) {
                     if (!peer->active) continue;
+                    if (peer.get() != matchedPeer) continue;
                     std::lock_guard<std::mutex> flock(peer->outFeedsLock);
                     for (auto& kv : peer->outFeeds) {
                         auto& feed = kv.second;

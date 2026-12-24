@@ -91,19 +91,90 @@ void SonobusHubWeb::stop() {
     if (!mSharedGeo) mGeo.stop();
 }
 
+// A request is read while the page keeps serving others: a connection waits in a small table until its whole request
+// has arrived, so a client that sends slowly (or nothing at all) holds one table place, never the page.
+static void sendAll(int fd, const std::string& s);
+static std::string httpResponse(int code, const char* text, const std::string& type, const std::string& body, const std::string& extra, const char* cache);
+namespace {
+struct PendingConn { int fd; uint32_t ip; long long t0; std::string buf; };
+constexpr size_t kMaxPending = 32, kMaxPendingPerAddr = 4;   // the oldest makes room, so a new request always gets in
+constexpr long long kRequestMs = 10000;                       // a request not complete by then is dropped
+constexpr size_t kMaxHeader = 16384, kMaxBody = 65536;
+
+size_t contentLengthOf(const std::string& req, size_t hdrEnd) {
+    std::string low; low.reserve(hdrEnd);
+    for (size_t i = 0; i < hdrEnd && i < req.size(); ++i) low.push_back((char) tolower((unsigned char) req[i]));
+    const size_t cp = low.find("\ncontent-length:");
+    const long v = cp == std::string::npos ? 0 : atol(low.c_str() + cp + 16);
+    return v > 0 ? (size_t) v : 0;
+}
+// The value of one request header, lower case, trimmed; name given lower case. Empty when absent.
+std::string headerOf(const std::string& req, size_t hdrEnd, const char* name) {
+    std::string low; low.reserve(hdrEnd);
+    for (size_t i = 0; i < hdrEnd && i < req.size(); ++i) low.push_back((char) tolower((unsigned char) req[i]));
+    const std::string key = std::string("\n") + name + ":";
+    const size_t p = low.find(key);
+    if (p == std::string::npos) return {};
+    size_t b = p + key.size(), e = low.find('\r', b);
+    if (e == std::string::npos) e = low.size();
+    while (b < e && (low[b] == ' ' || low[b] == '\t')) ++b;
+    while (e > b && (low[e - 1] == ' ' || low[e - 1] == '\t')) --e;
+    return low.substr(b, e - b);
+}
+// 0 = more to come, 1 = complete, -1 = too large
+int requestState(const std::string& b) {
+    const size_t he = b.find("\r\n\r\n");
+    if (he == std::string::npos) return b.size() >= kMaxHeader ? -1 : 0;
+    if (he > kMaxHeader) return -1;
+    if (b.compare(0, 5, "POST ") != 0) return 1;
+    const size_t clen = contentLengthOf(b, he);
+    if (clen > kMaxBody) return -1;
+    return b.size() - (he + 4) >= clen ? 1 : 0;
+}
+}
+
 void SonobusHubWeb::threadMain() {
+    std::vector<PendingConn> pend;
+    std::vector<struct pollfd> pfs;
+    auto drop = [&pend](size_t i) { hub_close(pend[i].fd); pend.erase(pend.begin() + (std::ptrdiff_t) i); };
     while (mRun) {
-        struct pollfd pf; pf.fd = mListenFd; pf.events = POLLIN; pf.revents = 0;
-        const int r = ::poll(&pf, 1, 250);
-        if (r <= 0) continue;
-        struct sockaddr_in ca; socklen_t cl = sizeof(ca);
-        const int fd = ::accept(mListenFd, (struct sockaddr*) &ca, &cl);
-        if (fd < 0) continue;
-        struct timeval tv; tv.tv_sec = 3; tv.tv_usec = 0;
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)); ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        handleClient(fd, (size_t) cl >= sizeof(ca) && ca.sin_family == AF_INET ? (uint32_t) ca.sin_addr.s_addr : 0u);
-        hub_close(fd);
+        pfs.clear();
+        { struct pollfd pf; pf.fd = mListenFd; pf.events = POLLIN; pf.revents = 0; pfs.push_back(pf); }
+        for (const auto& c : pend) { struct pollfd pf; pf.fd = c.fd; pf.events = POLLIN; pf.revents = 0; pfs.push_back(pf); }
+        const int r = ::poll(pfs.data(), (unsigned) pfs.size(), 250);
+        if (r > 0) {
+            for (size_t i = pend.size(); i-- > 0; ) {   // pfs[i + 1] is pend[i]; backwards, so dropping one keeps the rest in place
+                const short ev = pfs[i + 1].revents;
+                if (!ev) continue;
+                char buf[4096];
+                const ssize_t n = (ev & POLLIN) ? ::recv(pend[i].fd, buf, sizeof(buf), 0) : -1;   // readable: returns at once
+                if (n <= 0) { drop(i); continue; }
+                pend[i].buf.append(buf, (size_t) n);
+                const int st = requestState(pend[i].buf);
+                if (st == 0) continue;
+                if (st < 0) sendAll(pend[i].fd, httpResponse(413, "Payload Too Large", "text/plain", "request too large\n", "", "no-store"));
+                else handleClient(pend[i].fd, pend[i].ip, pend[i].buf);
+                drop(i);
+            }
+            if (pfs[0].revents & POLLIN) {
+                struct sockaddr_in ca; socklen_t cl = sizeof(ca);
+                const int fd = ::accept(mListenFd, (struct sockaddr*) &ca, &cl);
+                if (fd >= 0) {
+                    struct timeval tv; tv.tv_sec = 3; tv.tv_usec = 0;
+                    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)); ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                    const uint32_t ip = (size_t) cl >= sizeof(ca) && ca.sin_family == AF_INET ? (uint32_t) ca.sin_addr.s_addr : 0u;
+                    size_t same = 0, oldestSame = pend.size();
+                    for (size_t i = 0; i < pend.size(); ++i) if (pend[i].ip == ip) { if (same++ == 0) oldestSame = i; }
+                    if (same >= kMaxPendingPerAddr) drop(oldestSame);          // pend is in arrival order: the first is the oldest
+                    else if (pend.size() >= kMaxPending) drop(0);
+                    pend.push_back({ fd, ip, webNowMs(), std::string() });
+                }
+            }
+        }
+        const long long now = webNowMs();
+        for (size_t i = pend.size(); i-- > 0; ) if (now - pend[i].t0 > kRequestMs) drop(i);
     }
+    for (const auto& c : pend) hub_close(c.fd);
 }
 
 bool SonobusHubWeb::authorised(const std::string& headers, bool* offered, size_t* offeredHash) const {
@@ -129,18 +200,21 @@ bool SonobusHubWeb::authorised(const std::string& headers, bool* offered, size_t
 // address for kLoginBlockMs. The same wrong password sent again (a browser repeating itself, a page left open) is
 // not a new guess. The table is capped; the address heard from longest ago makes room.
 static constexpr int kLoginMaxWrong = 5;
+static constexpr int kLoginMaxWrongLocal = 30;   // the hub's own network: far more room, but not without end (a proxy in
+                                                 // front of the page makes every visitor look local)
 static constexpr long long kLoginWindowMs = 15LL * 60 * 1000, kLoginBlockMs = 15LL * 60 * 1000;
 static constexpr size_t kLoginTableMax = 1024;
 
-// The hub's own machine and its local network are never refused: the lockout is against guessing from outside.
-// Local = loopback, or a private address inside the subnet of one of this machine's adapters.
-static bool loginExempt(uint32_t ipNet) {
+// The lockout is against guessing from outside. 2 = the hub's own machine (loopback): never counted. 1 = the hub's
+// local network (a private address inside the subnet of one of this machine's adapters): counted with a far higher
+// limit. 0 = anywhere else.
+static int loginLocality(uint32_t ipNet) {
     const uint32_t ip = ntohl(ipNet);
-    if ((ip >> 24) == 127) return true;
+    if ((ip >> 24) == 127) return 2;
     const bool priv = (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 16) == 0xA9FE;
-    if (!priv) return false;
+    if (!priv) return 0;
     struct ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0) return false;
+    if (getifaddrs(&list) != 0) return 0;
     bool local = false;
     for (auto* ifa = list; ifa && !local; ifa = ifa->ifa_next) {
         if (!ifa->ifa_addr || !ifa->ifa_netmask || ifa->ifa_addr->sa_family != AF_INET) continue;
@@ -149,7 +223,7 @@ static bool loginExempt(uint32_t ipNet) {
         if (m != 0 && m != 0xffffffffu && (a & m) == (ip & m)) local = true;
     }
     freeifaddrs(list);
-    return local;
+    return local ? 1 : 0;
 }
 
 long long SonobusHubWeb::loginBlockedForMs(uint32_t ip, long long nowMs) {
@@ -160,7 +234,8 @@ long long SonobusHubWeb::loginBlockedForMs(uint32_t ip, long long nowMs) {
     return 0;
 }
 
-void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs, size_t pwHash) {
+void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs, size_t pwHash, bool local) {
+    const int maxWrong = local ? kLoginMaxWrongLocal : kLoginMaxWrong;
     auto it = mLogins.find(ip);
     if (it == mLogins.end()) {
         if (mLogins.size() >= kLoginTableMax) {
@@ -179,17 +254,18 @@ void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs, size_t pwHash) {
     LoginTrack& t = it->second;
     if (t.wrong == 0 || nowMs - t.firstWrongMs > kLoginWindowMs) { t.wrong = 0; t.firstWrongMs = nowMs; }
     t.lastMs = nowMs;
-    static_assert(sizeof(t.tried) / sizeof(t.tried[0]) >= (size_t) kLoginMaxWrong, "one slot per counted password");
-    for (int i = 0; i < t.wrong; ++i) if (t.tried[i] == pwHash) return;   // the same wrong password again
-    t.tried[t.wrong] = pwHash;
+    constexpr int kSlots = (int) (sizeof(t.tried) / sizeof(t.tried[0]));
+    static_assert(kSlots >= kLoginMaxWrong, "one slot per counted password");
+    for (int i = 0; i < std::min(t.wrong, kSlots); ++i) if (t.tried[i] == pwHash) return;   // the same wrong password again
+    t.tried[t.wrong % kSlots] = pwHash;   // past the slots (local network only) the newest replace the oldest
     char text[INET_ADDRSTRLEN] = {};
     struct in_addr a; a.s_addr = ip;
     inet_ntop(AF_INET, &a, text, sizeof(text));
     ++t.wrong;
-    std::cout << "[HUB-WEB] wrong password from " + std::string(text) + " (" + std::to_string(t.wrong) + " of " + std::to_string(kLoginMaxWrong) + ")\n";
-    if (t.wrong < kLoginMaxWrong) return;
+    std::cout << "[HUB-WEB] wrong password from " + std::string(text) + " (" + std::to_string(t.wrong) + " of " + std::to_string(maxWrong) + ")\n";
+    if (t.wrong < maxWrong) return;
     t.blockedUntilMs = nowMs + kLoginBlockMs;
-    std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(kLoginMaxWrong) + " different wrong passwords within 15 minutes\n";
+    std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(maxWrong) + " different wrong passwords within 15 minutes\n";
 }
 
 static void sendAll(int fd, const char* data, size_t size) {
@@ -209,7 +285,9 @@ static void sendAll(int fd, const std::string& s) { sendAll(fd, s.data(), s.size
 static std::string httpResponse(int code, const char* text, const std::string& type, const std::string& body, const std::string& extra = "", const char* cache = "no-store") {
     std::ostringstream o;
     o << "HTTP/1.1 " << code << " " << text << "\r\nContent-Type: " << type << "\r\nContent-Length: " << body.size()
-      << "\r\nCache-Control: " << cache << "\r\nConnection: close\r\n" << extra << "\r\n" << body;
+      << "\r\nCache-Control: " << cache << "\r\nConnection: close\r\n"
+         "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+      << extra << "\r\n" << body;
     return o.str();
 }
 
@@ -531,7 +609,7 @@ async function tick(){
 }
 async function copyText(t){let ok=false;if(navigator.clipboard&&window.isSecureContext){try{await navigator.clipboard.writeText(t);ok=true;}catch(e){}}if(!ok){const ta=document.createElement('textarea');ta.value=t;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,t.length);try{ok=document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}return ok;}
 $('copy').onclick=async()=>{const ok=await copyText($('link').textContent);$('copy').textContent=ok?'Copied':'Copy failed';setTimeout(()=>$('copy').textContent='Copy Stage Link',1500);};
-$('pcbtn').onclick=async()=>{const r=await fetch(api('/api/portcheck'),{method:'POST'});if(r.status==403){$('pc').innerHTML='<span class="y">set web_password to use this</span>';}};
+$('pcbtn').onclick=async()=>{const r=await fetch(api('/api/portcheck'),{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(r.status==403){$('pc').innerHTML='<span class="y">set web_password to use this</span>';}};
 $('viewlog').onclick=()=>{window.open(api('/log'),'_blank');};
 $('dllogs').onclick=()=>{location.assign(api('/api/logs.zip'));};
 const post=(p,b)=>fetch(api(p),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
@@ -645,7 +723,7 @@ function drawUpdate(h){const bar=$('updbar');updUrl=h.updateUrl||'';updReady=!!h
  if(bar.style.display!=='flex')bar.style.display='flex';}
 $('updgo').onclick=async()=>{if(!updReady){if(updUrl)window.open(updUrl,'_blank');return;}
  if(!confirm('Install the update? The hub restarts, so every player drops and rejoins.'))return;
- try{const r=await fetch(api('/api/update/install'),{method:'POST'});const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)alert(d.error||('Set a Web password to install updates (HTTP '+r.status+')'));}catch(e){alert('update failed: '+e);}};
+ try{const r=await fetch(api('/api/update/install'),{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)alert(d.error||('Set a Web password to install updates (HTTP '+r.status+')'));}catch(e){alert('update failed: '+e);}};
 )HTML" R"HTML(let fields=[],detected='',updUrl='',updReady=false,npeers=0,regions={};
 function rglFill(){const c=$('f_stage_country'),l=$('rgl');if(!c||!l)return;l.innerHTML=(regions[c.value.trim().toUpperCase()]||'').split(',').filter(x=>x).map(x=>'<option value="'+x+'">').join('');}
 // A text of several lines is as tall as its text, up to the limit of its style; beyond that it scrolls.
@@ -867,14 +945,8 @@ std::string SonobusHubWeb::buildStatusJson() const {
     return o.str();
 }
 
-void SonobusHubWeb::handleClient(int fd, uint32_t fromIp) {
-    std::string req; char buf[2048];
-    while (req.size() < 16384) {
-        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0) break;
-        req.append(buf, (size_t) n);
-        if (req.find("\r\n\r\n") != std::string::npos) break;
-    }
+// req = the whole request (headers and body), already read by threadMain.
+void SonobusHubWeb::handleClient(int fd, uint32_t fromIp, const std::string& req) {
     if (req.empty()) return;
     const size_t sp1 = req.find(' '), sp2 = sp1 == std::string::npos ? std::string::npos : req.find(' ', sp1 + 1);
     const std::string method = sp1 == std::string::npos ? "" : req.substr(0, sp1);
@@ -899,7 +971,7 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp) {
         bool offered = false; size_t offeredHash = 0;
         if (!authorised(req, &offered, &offeredHash)) {
             // A request without a password is the browser asking, not a guess.
-            if (offered && !loginExempt(fromIp)) loginWrong(fromIp, nowMs, offeredHash);
+            if (offered) { const int where = loginLocality(fromIp); if (where != 2) loginWrong(fromIp, nowMs, offeredHash, where == 1); }
             sendAll(fd, httpResponse(401, "Unauthorized", "text/plain", "password required\n", "WWW-Authenticate: Basic realm=\"SonoBus RP Hub\"\r\n"));
             return;
         }
@@ -909,11 +981,16 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp) {
         // Settings + port-check actions. Both need a configured password: an open status
         // page must never let the internet change the hub.
         const size_t hdrEnd = req.find("\r\n\r\n");
-        size_t clen = 0;
-        { std::string low; for (char c : req.substr(0, hdrEnd == std::string::npos ? req.size() : hdrEnd)) low.push_back((char) tolower((unsigned char) c));
-          const size_t cp = low.find("content-length:"); if (cp != std::string::npos) clen = (size_t) atol(low.c_str() + cp + 15); }
+        const size_t clen = hdrEnd == std::string::npos ? 0 : contentLengthOf(req, hdrEnd);
         std::string body = hdrEnd == std::string::npos ? "" : req.substr(hdrEnd + 4);
-        while (body.size() < clen && body.size() < 65536) { const ssize_t n = ::recv(fd, buf, sizeof(buf), 0); if (n <= 0) break; body.append(buf, (size_t) n); }
+        if (body.size() > clen) body.resize(clen);
+        // Only the hub's own page may change the hub. Another site open in the host's browser can make the browser
+        // send a form here with the saved sign-in, but not with this content type, and browsers name such a request.
+        if (hdrEnd == std::string::npos || headerOf(req, hdrEnd, "content-type").rfind("application/json", 0) != 0
+            || headerOf(req, hdrEnd, "sec-fetch-site") == "cross-site") {
+            sendAll(fd, httpResponse(403, "Forbidden", "application/json", "{\"ok\":false,\"error\":\"this request did not come from the hub's own page\"}"));
+            return;
+        }
         if (mPassword.empty() || !mArgs || mSettingsFile == juce::File()) { sendAll(fd, httpResponse(403, "Forbidden", "application/json", "{\"ok\":false,\"error\":\"set web_password (and a settings file) to enable settings from the web page\"}")); return; }
         if (path == "/api/portcheck") { mHub.requestPortCheck(); sendAll(fd, httpResponse(200, "OK", "application/json", "{\"ok\":true}")); return; }
         if (path == "/api/settings") { bool ok = false; const std::string reply = applySettings(body, ok); sendAll(fd, httpResponse(ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", reply)); return; }
@@ -960,8 +1037,8 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp) {
         else sendAll(fd, httpResponse(200, "OK", "application/json", stagesJson()));
     }
     else if (path == "/api/previous") sendAll(fd, httpResponse(200, "OK", "application/json", previousJson()));   // Previous players (a removal's address only with the web password set)
-    else if (path == "/api/recent") sendAll(fd, httpResponse(200, "OK", "application/json", recentJson()));   // Recent players (not password gated)
-    else if (path == "/api/sessions") sendAll(fd, httpResponse(200, "OK", "application/json", sessionsJson()));   // Recent sessions (not password gated; passwords never included)
+    else if (path == "/api/recent") sendAll(fd, httpResponse(200, "OK", "application/json", recentJson()));   // Recent players (signed-in page only, like every request)
+    else if (path == "/api/sessions") sendAll(fd, httpResponse(200, "OK", "application/json", sessionsJson()));   // Recent sessions, with each stage password for the signed-in host
     else sendAll(fd, httpResponse(404, "Not Found", "text/plain", "not found\n"));
 }
 
@@ -1041,7 +1118,7 @@ std::string SonobusHubWeb::logJson(const std::string& query) const {
 }
 
 // ─── GET /api/recent — the hub's recent-players list (SonobusHubServer::recentPlayers), newest
-// first, locations from the shared resolver. Not password gated (same class of data as /api/status).
+// first, locations from the shared resolver. Like every request, only for the signed-in page.
 std::string SonobusHubWeb::recentJson() const {
     const auto recent = mHub.recentPlayers(30);
     std::ostringstream o; o << "{\"players\":[";
@@ -1060,8 +1137,8 @@ namespace hs = sb_hub_gui::hub_settings;
 
 // ─── GET /api/sessions — the hub's recent GROUP sessions (SonobusHubServer::sessions), newest
 // first. {"sessions":[{"group","firstUsedMs","lastUsedMs","hasPassword","current","playerCount","players":[...same
-// shape as /api/recent...],"settings":{key:text}}]}. No password in clear: group_password is left out and every
-// password-kind settings field and the port checker address are omitted.
+// shape as /api/recent...],"settings":{key:text}}]}. "password" and "link" carry the stage password for the signed-in host (the page needs the
+// web password for every request); inside "settings" every password-kind field and the port checker address are omitted.
 static bool isPasswordKey(const std::string& key) {
     for (const auto& sp : hs::formSpecs()) if (sp.key && key == sp.key) return sp.kind == 3;
     return key == "group_password" || key == "web_password" || key == "port_check_helper";
@@ -1261,9 +1338,12 @@ std::string SonobusHubWeb::stagesRequest(const std::string& action, const std::s
     const juce::String path = obj->getProperty("file").toString().trim();
     if (path.isEmpty() || !juce::File::isAbsolutePath(path)) return "{\"ok\":false,\"error\":\"give the full path of the stage's hub_settings.json\"}";
     const juce::File file(path);
+    // The web page acts only on stages this hub already has. Adding a stage by path is done at the hub itself.
+    bool known = false;
+    for (const auto& st : hs::otherStages()) if (st.file == file) { known = true; break; }
+    if (!known) return "{\"ok\":false,\"error\":\"that is not a stage of this hub\"}";
     bool done = false;
-    if (action == "add") done = hs::addOtherStage(file, err);
-    else if (action == "start") done = hs::startOtherStage(file, err);
+    if (action == "start") done = hs::startOtherStage(file, err);
     else if (action == "stop") done = hs::stopOtherStage(file, err);
     else if (action == "forget") done = hs::forgetOtherStage(file, err);
     else if (action == "delete") done = hs::deleteStage(file, err);
@@ -1500,6 +1580,7 @@ std::string SonobusHubWeb::applySettings(const std::string& body, bool& ok) {
         }
     }
     if (const std::string problem = hs::validate(n); !problem.empty()) return "{\"ok\":false,\"error\":\"" + jsonEscape(problem) + "\"}";
+    if (const std::string problem = hs::webLogFileProblem(n.logFile, mArgs->logFile); !problem.empty()) return "{\"ok\":false,\"error\":\"" + jsonEscape(problem) + "\"}";
     if (locationSent) {   // a save of the settings form: the city and the state, province or region are both needed
         hs::normaliseLocation(n);
         if (const std::string problem = hs::locationProblem(n); !problem.empty()) return "{\"ok\":false,\"error\":\"" + jsonEscape(problem) + "\"}";

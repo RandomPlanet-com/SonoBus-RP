@@ -8,3 +8,4 @@
 #include <vector>
 
 std::vector<std::string> hubParseChannelNames(const char* blob, size_t size);
+bool hubLayoutIsSane(const char* blob, size_t size);   // false: do not keep or pass on this layout

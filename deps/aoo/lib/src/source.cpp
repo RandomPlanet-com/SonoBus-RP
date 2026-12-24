@@ -520,7 +520,7 @@ int32_t aoo::source::handle_message(const char *data, int32_t n, void *endpoint,
         } else {
             LOG_WARNING("unknown message " << pattern);
         }
-    } catch (const osc::Exception& e){
+    } catch (const std::exception& e){
         LOG_ERROR("aoo_source: exception in handle_message: " << e.what());
     }
     return 0;

@@ -213,9 +213,12 @@ void block::set(int32_t seq, double sr, int32_t chn,
     sequence = seq;
     samplerate = sr;
     channel = chn;
+    // the numbers come from the network: one bit per frame in a 64-bit word, and no negative sizes
+    if (nframes < 1) nframes = 1;
+    if (nframes > 64) nframes = 64;
+    if (nbytes < 0) nbytes = 0;
     numframes_ = nframes;
     framesize_ = 0;
-    assert(nbytes > 0);
     buffer_.resize(nbytes);
     // set missing frame bits to 1
     frames_ = 0;
@@ -248,8 +251,10 @@ bool block::complete() const {
 }
 
 void block::add_frame(int32_t which, const char *data, int32_t n){
-    assert(data != nullptr);
-    assert(buffer_.data() != nullptr);
+    // a frame that does not fit the block it claims to belong to is left out
+    const int64_t total = (int64_t)buffer_.size();
+    if (data == nullptr || which < 0 || which >= numframes_ || n < 0 || n > total) return;
+    if (which != numframes_ - 1 && ((int64_t)which * n + n > total)) return;
     if (which == numframes_ - 1){
         LOG_DEBUG("copy last frame with " << n << " bytes");
         std::copy(data, data + n, buffer_.end() - n);

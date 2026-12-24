@@ -2,6 +2,23 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-24
+
+### SonoBus RP Hub 1.4.4 (Mac, Linux, Windows)
+
+- Security fixes for the hub, its web page and its updater. Please update.
+- The web page keeps answering while a slow or stuck visitor is connected.
+- From the web page the log file can be renamed inside its folder; another folder is set in the settings file or with --log-file.
+- Sign-in to the web page: a computer on the hub's own network now gets 30 wrong passwords in 15 minutes (the hub's own machine is never locked out).
+
+### SonoBus RP 1.4.7 (Mac, Linux, Windows)
+
+- Security fixes. Please update.
+
+### SonoBus RP Plugins 1.4.7 (Mac AU + VST3, Windows VST3)
+
+- Security fixes. Please update.
+
 ## 2026-12-21
 
 ### SonoBus RP 1.4.6 (Mac, Linux, Windows)

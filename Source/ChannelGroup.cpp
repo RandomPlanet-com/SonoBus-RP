@@ -742,11 +742,19 @@ ValueTree ChannelGroupParams::getValueTree() const
     return channelGroupTree;
 }
 
+// A group's channel range always stays inside the MAX_CHANNELS the buffers and the pan arrays are made for.
+void ChannelGroupParams::clampChannelRange()
+{
+    chanStartIndex = jlimit(0, MAX_CHANNELS - 1, chanStartIndex);
+    numChannels = jlimit(0, MAX_CHANNELS - chanStartIndex, numChannels);
+}
+
 void ChannelGroupParams::setFromValueTree(const ValueTree & channelGroupTree)
 {
     gain = channelGroupTree.getProperty(gainKey, gain);
     chanStartIndex = channelGroupTree.getProperty(channelStartIndexKey, chanStartIndex);
     numChannels = channelGroupTree.getProperty(numChannelsKey, numChannels);
+    clampChannelRange();   // from a saved file or project: they index audio buffers
     muted = channelGroupTree.getProperty(mutedKey, muted);
     //pan = channelGroupTree.getProperty(peerMonoPanKey, pan);
     panStereo[0] = channelGroupTree.getProperty(peerPan1Key, panStereo[0]);
@@ -831,6 +839,7 @@ void ChannelGroupParams::setFromChannelLayoutValueTree(const ValueTree & layoutv
 {
     chanStartIndex = layoutval.getProperty(channelStartIndexKey, chanStartIndex);
     numChannels = layoutval.getProperty(numChannelsKey, numChannels);
+    clampChannelRange();   // these come from another player: they index audio buffers
     name = layoutval.getProperty(nameKey, name);
     panStereo[0] = layoutval.getProperty(peerPan1Key, panStereo[0]);
     panStereo[1] = layoutval.getProperty(peerPan2Key, panStereo[1]);

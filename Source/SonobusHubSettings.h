@@ -179,6 +179,9 @@ bool hasOwnDataDir();
 bool isStage();
 juce::File stageMainFolder();            // a stage: its main hub's data folder
 juce::File defaultLogFile();
+// A log file chosen from the web page stays in the folder of the current or the default log and ends in .log;
+// empty = fine. Another folder is set in the settings file or with --log-file, by whoever runs the hub.
+std::string webLogFileProblem(const std::string& wanted, const std::string& current);
 void applyDefaults(HubLaunchArgs& a);    // fills values that depend on the machine
 void migrateOldDataDir();                // call once, before anything reads dataDir()
 const char* tipFor(const std::string& key);

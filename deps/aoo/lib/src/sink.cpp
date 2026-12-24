@@ -783,7 +783,7 @@ int32_t aoo::sink::handle_message(const char *data, int32_t n,
         } else {
             LOG_WARNING("unknown message " << pattern);
         }
-    } catch (const osc::Exception& e){
+    } catch (const std::exception& e){   // also a failed allocation: a bad packet never takes the program down
         LOG_ERROR("aoo_sink: exception in handle_message: " << e.what());
     }
     return 0;
@@ -1005,6 +1005,12 @@ int32_t sink::handle_format_message(void *endpoint, aoo_replyfn fn,
     const void *settings;
     osc::osc_bundle_element_size_t size;
     (it++)->AsBlob(settings, size);
+    // a format from the network sizes every buffer of this stream: only values a real stream can have
+    if (f.nchannels < 1 || f.nchannels > 64 || f.samplerate < 8000 || f.samplerate > 384000
+        || f.blocksize < 1 || f.blocksize > 8192 || f.codec == nullptr || size < 0 || size > 4096){
+        LOG_WARNING("aoo_sink: format with out-of-range values dropped");
+        return 0;
+    }
 
     const void *userfmt = nullptr;
     osc::osc_bundle_element_size_t ufsize = 0;
@@ -1574,16 +1580,17 @@ int32_t source_desc::handle_format(const sink& s, int32_t salt, const aoo_format
 
     salt_ = salt;
 
-    // create/change decoder if needed
+    // create/change decoder if needed; a new one replaces the current one only after it has accepted the format
+    std::unique_ptr<aoo::decoder> fresh;
     if (!decoder_ || strcmp(decoder_->name(), f.codec)){
         auto c = aoo::find_codec(f.codec);
         if (c){
-            decoder_ = c->create_decoder();
+            fresh = c->create_decoder();
         } else {
             LOG_ERROR("codec '" << f.codec << "' not supported!");
             return 0;
         }
-        if (!decoder_){
+        if (!fresh){
             LOG_ERROR("couldn't create decoder!");
             return 0;
         }
@@ -1600,8 +1607,10 @@ int32_t source_desc::handle_format(const sink& s, int32_t salt, const aoo_format
         streamstate_.request_format();
     }
     
-    // read format
-    decoder_->read_format(f, settings, size);
+    // read format; one the decoder refuses changes nothing (a new stream keeps no decoder, so its data is ignored
+    // instead of meeting queues that were never sized)
+    if ((fresh ? fresh : decoder_)->read_format(f, settings, size) < 0) return 0;
+    if (fresh) decoder_ = std::move(fresh);
     fmt_seen_ = true; fmt_salt_ = salt; fmt_version_ = version;
     fmt_nch_ = f.nchannels; fmt_sr_ = f.samplerate; fmt_bs_ = f.blocksize; fmt_codec_ = f.codec;
     if (settings && size > 0) fmt_settings_.assign(settings, settings + size); else fmt_settings_.clear();
@@ -1625,7 +1634,19 @@ int32_t source_desc::handle_format(const sink& s, int32_t salt, const aoo_format
 
 // /aoo/sink/<id>/data <src> <salt> <seq> <sr> <channel_onset> <totalsize> <numpackets> <packetnum> <data>
 
+// The sizes and counts of a data packet come from the network. One that does not add up is dropped before any of
+// them is used to size or index a buffer.
+static bool data_packet_sane(const aoo::data_packet& d){
+    constexpr int32_t kMaxBlockBytes = 1 << 20;   // 64 channels x 4096 frames x 4 bytes
+    if (d.data == nullptr || d.size < 0 || d.totalsize < 0 || d.totalsize > kMaxBlockBytes || d.size > d.totalsize) return false;
+    if (d.nframes < 1 || d.nframes > 64 || d.framenum < 0 || d.framenum >= d.nframes) return false;
+    if (d.framenum < d.nframes - 1 && (int64_t)d.framenum * d.size + d.size > (int64_t)d.totalsize) return false;
+    if (d.channel > 255) return false;
+    return true;
+}
+
 int32_t source_desc::handle_data(const sink& s, int32_t salt, const aoo::data_packet& d){
+    if (!data_packet_sane(d)) return 0;
     g_sbEvSink = s.id(); g_sbEvSrc = id_;   // Evlog stream identity
     // synchronize with update()!
     shared_lock lock(mutex_);

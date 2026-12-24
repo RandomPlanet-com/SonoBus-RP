@@ -492,8 +492,11 @@ int32_t encoder_readformat(void *enc, aoo_format *fmt,
     if (size >= 4){
         auto c = static_cast<codec *>(enc);
         // TODO validate
-        if (!strcmp(fmt->codec, AOO_CODEC_PCM) && fmt->blocksize > 0
-                && fmt->samplerate > 0 && fmt->blocksize > 0)
+        const int32_t wantDepth = aoo::from_bytes<int32_t>(buf);
+        const bool depthOk = wantDepth == AOO_PCM_INT16 || wantDepth == AOO_PCM_INT24
+                             || wantDepth == AOO_PCM_FLOAT32 || wantDepth == AOO_PCM_FLOAT64;
+        if (!strcmp(fmt->codec, AOO_CODEC_PCM) && fmt->blocksize > 0 && fmt->blocksize <= 8192
+                && fmt->samplerate > 0 && fmt->nchannels >= 1 && fmt->nchannels <= 255 && depthOk)
         {
             memcpy(&c->format.header, fmt, sizeof(aoo_format));
             c->format.bitdepth = (aoo_pcm_bitdepth)aoo::from_bytes<int32_t>(buf);
@@ -645,7 +648,12 @@ int32_t decoder_decode(void *dec,
 
     auto samplesize = bytes_per_sample(c->format.bitdepth);
 
-    if (n < (size / samplesize)){
+    if (samplesize <= 0 || n < (size / samplesize)){
+        return 0;
+    }
+    // A block shorter than the format says is not read past its end: it counts as a lost block.
+    if ((int64_t)size < (int64_t)n * samplesize){
+        plc_conceal(c, s, n / ch, ch, srate);
         return 0;
     }
 
@@ -708,8 +716,11 @@ int32_t decoder_readformat(void *dec, aoo_format *fmt,
     if (size >= 4){
         auto c = static_cast<codec *>(dec);
         // TODO validate
-        if (!strcmp(fmt->codec, AOO_CODEC_PCM) && fmt->blocksize > 0
-                && fmt->samplerate > 0 && fmt->blocksize > 0)
+        const int32_t wantDepth = aoo::from_bytes<int32_t>(buf);
+        const bool depthOk = wantDepth == AOO_PCM_INT16 || wantDepth == AOO_PCM_INT24
+                             || wantDepth == AOO_PCM_FLOAT32 || wantDepth == AOO_PCM_FLOAT64;
+        if (!strcmp(fmt->codec, AOO_CODEC_PCM) && fmt->blocksize > 0 && fmt->blocksize <= 8192
+                && fmt->samplerate > 0 && fmt->nchannels >= 1 && fmt->nchannels <= 255 && depthOk)
         {
             memcpy(&c->format.header, fmt, sizeof(aoo_format));
             c->format.bitdepth = (aoo_pcm_bitdepth)aoo::from_bytes<int32_t>(buf);

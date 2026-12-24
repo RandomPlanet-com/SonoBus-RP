@@ -704,6 +704,9 @@ bool save(const juce::File& f, const HubLaunchArgs& a, std::string& err) {
     // Atomic-ish: write a temp sibling then move over (replaceFileIn).
     juce::TemporaryFile tmp(f);
     if (!tmp.getFile().replaceWithText(toJson(a) + "\n")) { err = "write failed: " + tmp.getFile().getFullPathName().toStdString(); return false; }
+#if !defined(_WIN32)
+    ::chmod(tmp.getFile().getFullPathName().toRawUTF8(), 0600);   // it holds the passwords: for the hub's own user only
+#endif
     if (!tmp.overwriteTargetFileWithTemporary()) { err = "rename failed: " + f.getFullPathName().toStdString(); return false; }
     return true;
 }
@@ -923,6 +926,21 @@ void installLineLog() {
     std::cout.rdbuf(out);
     std::cerr.rdbuf(err);
     std::cerr.unsetf(std::ios::unitbuf);   // the line end flushes, not every piece
+}
+
+std::string webLogFileProblem(const std::string& wanted, const std::string& current) {
+    if (wanted.empty() || wanted == current) return {};
+    const juce::String w = juce::String::fromUTF8(wanted.c_str());
+    if (!juce::File::isAbsolutePath(w)) return "Log file must be a full path";
+    const juce::File f(w);
+    const juce::File dir = f.getParentDirectory();
+    const juce::File curDir = current.empty() ? juce::File() : juce::File(juce::String::fromUTF8(current.c_str())).getParentDirectory();
+    const bool sameFolder = dir == defaultLogFile().getParentDirectory() || (curDir != juce::File() && dir == curDir);
+    if (!sameFolder || !f.getFileName().endsWithIgnoreCase(".log") || f.isSymbolicLink() || f.isDirectory())
+        return "From the web page the log can only get another name ending in .log in its own folder ("
+               + (curDir != juce::File() ? curDir : defaultLogFile().getParentDirectory()).getFullPathName().toStdString()
+               + "). Another folder is set in the hub's settings file or with --log-file.";
+    return {};
 }
 
 void redirectLogFile(const std::string& path) {

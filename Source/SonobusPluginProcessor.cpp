@@ -10623,7 +10623,7 @@ bool SonobusAudioProcessor::handleReceivedPacket(const char * buf, int nbytes, E
             memcpy(&be, buf + off, 4);
             const int32_t size = (int32_t) ntohl(be);
             off += 4;
-            if (size <= 0 || (size & 3) != 0 || off + size > nbytes) {
+            if (size <= 0 || (size & 3) != 0 || size > nbytes - off) {   // compared this way round: off + size could wrap
                 mNetStatBundleBad.fetch_add(1, std::memory_order_relaxed);
                 return anyAoo;   // element is corrupt: stop, keep what was already dispatched
             }

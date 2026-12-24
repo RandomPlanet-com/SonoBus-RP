@@ -127,6 +127,8 @@ void LatestVersionCheckerAndUpdater::run()
     for (auto& asset : info->assets)
     {
         if (! asset.name.startsWith (requiredFilename)) continue;
+        // The name becomes a file name on this computer: plain characters only, nothing that names another folder.
+        if (! asset.name.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") || asset.name.contains ("..")) continue;
         if (asset.name.endsWithIgnoreCase (".zip")) { if (zipAsset.name.isEmpty()) zipAsset = asset; }
         else if (dmgAsset.name.isEmpty()) dmgAsset = asset;
     }
@@ -842,8 +844,11 @@ private:
         setStatusMessage ("Verifying signature...");
         runTool ({ "/usr/bin/codesign", "--verify", "--deep", "--strict", staged.getFullPathName() }, rc);
         if (rc != 0) return Result::fail ("Signature check failed");
-        String info = runTool ({ "/usr/bin/codesign", "-dv", "--verbose=2", staged.getFullPathName() }, rc);
-        if (! info.contains ("TeamIdentifier=NJXTYJNUF5")) return Result::fail ("Not signed by Random Planet (team mismatch)");
+        // codesign itself decides whose signature it is (a Developer ID of this team); nothing is read from its text
+        runTool ({ "/usr/bin/codesign", "--verify", "--deep", "--strict",
+                   "-R=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"NJXTYJNUF5\"",
+                   staged.getFullPathName() }, rc);
+        if (rc != 0) return Result::fail ("Not signed by Random Planet (team mismatch)");
         // SB_UPDATE_ALLOW_UNNOTARIZED=1 (env/taps, test only): dev builds are Developer-ID signed but not notarized.
         // The signature + team checks above still apply; only the notarization assessment is skipped.
         bool allowUnnotarized = false;
