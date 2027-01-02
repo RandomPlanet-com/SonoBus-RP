@@ -2,6 +2,12 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2027-01-02
+
+### SonoBus RP Hub 1.4.6 (Mac, Linux, Windows)
+
+- Fixed: on rare occasions the hub could crash when a player joined at the same moment as another player's channel count changed, for example a player who sends one channel. Thanks to mcfnord for finding it.
+
 ## 2026-12-27
 
 ### SonoBus RP Hub 1.4.5 (Mac, Linux, Windows)

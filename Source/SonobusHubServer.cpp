@@ -5132,6 +5132,22 @@ HubOutFeed* SonobusHubServer::allocateOrUpdateFeed(HubPeer* listener, HubPeer* s
 
     std::unique_lock<std::mutex> mlock(listener->outFeedsLock);
 
+    // The sender may have changed its channel count since it was read above. A change is written first and then walks
+    // the feeds under this lock, so a count that is right here stays right. Until it is, set the candidate up again,
+    // off the lock.
+    for (int tries = 0; tries < 8; ++tries) {
+        const int32_t now = std::max(1, std::min((int)sender->recvChannels, HUB_MAX_CHANNELS_PER_PEER));
+        if (now == channels) break;
+        mlock.unlock();
+        channels = now;
+        prebuilt->source->setup(mSampleRate, mBlockSize, channels);
+        prebuilt->source->set_buffersize((int32_t)HUB_SOURCE_BUFFERTIME_MS);
+        prebuilt->source->set_dynamic_resampling(hub_asrc_enabled());   // re-assert post-setup, see addPeer note
+        setupSourceFormatFor(prebuilt->source.get(), channels);
+        prebuilt->channels = channels;
+        mlock.lock();
+    }
+
     {
         const int32_t wantId = feedSourceIdFor(listener->userName, sender->userName);
         for (auto it = listener->outFeeds.begin(); it != listener->outFeeds.end();) {
@@ -6451,7 +6467,10 @@ uint64_t SonobusHubServer::listenerPumpFeeds(HubPeer* self, int selfIdx, bool in
         auto& rptrs = sender->decodedPtrSlots[rslot];
         if ((int)rptrs.size() < fch) continue;   // not yet initialized
 
-        if (!ramping && coef == 1.0f) {
+        // A feed can have more channels than its sender sends, for the blocks until it is rebuilt. Its source reads
+        // every one of them, so the missing ones are silence.
+        const int feedCh = std::min((int)feed->channels, HUB_MAX_CHANNELS_PER_PEER);
+        if (!ramping && coef == 1.0f && feedCh == fch) {
             uint64_t fpStart = hubNowTicks();
             feed->source->process((const aoo_sample**)rptrs.data(),
                                   blockSize, t);
@@ -6480,6 +6499,10 @@ uint64_t SonobusHubServer::listenerPumpFeeds(HubPeer* self, int selfIdx, bool in
                 } else {
                     for (int s = 0; s < blockSize; ++s) dst[s] = src[s] * coef;
                 }
+            }
+            if (feedCh > fch) {
+                if ((int)tlsListenerZeroBuf.size() < blockSize) tlsListenerZeroBuf.assign(blockSize, 0.0f);
+                for (int ch = fch; ch < feedCh; ++ch) tlsListenerGainPtrs[ch] = tlsListenerZeroBuf.data();
             }
             if (ramping) feed->rampCoef = rampEnd;
             uint64_t fpStart = hubNowTicks();

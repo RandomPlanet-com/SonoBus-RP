@@ -471,13 +471,13 @@ struct HubPeer {
     // The welcome message: when it is due (steady ms, 0 = not due) and when it last went out. Control path only.
     std::atomic<int64_t> welcomeDueMs{0};
     std::atomic<int64_t> welcomeSentMs{0};
-    int recvChannels = HUB_DEFAULT_CHANNELS;
+    std::atomic<int> recvChannels { HUB_DEFAULT_CHANNELS };
     int sendChannels = HUB_DEFAULT_CHANNELS;
     // Lock-free mirror of
     // recvChannels for the UI snapshot. Written ONLY where recvChannels is
     // written (addPeer + the sink FORMAT event handler — never the audio
     // thread); read by snapshotForUI on the message thread (relaxed). The
-    // audio thread keeps reading the plain int under its existing sinkLock
+    // audio thread keeps reading recvChannels itself under its existing sinkLock
     // discipline — this adds nothing to its path.
     std::atomic<int> uiRecvChannels{HUB_DEFAULT_CHANNELS};
 
