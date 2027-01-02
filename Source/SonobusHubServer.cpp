@@ -5132,6 +5132,11 @@ HubOutFeed* SonobusHubServer::allocateOrUpdateFeed(HubPeer* listener, HubPeer* s
 
     std::unique_lock<std::mutex> mlock(listener->outFeedsLock);
 
+    // The sender's format event may have changed its channel count while the candidate was being built. Its rebuild
+    // walk takes this lock, so re-read here: neither a new feed nor an existing one is left at the old count.
+    const int32_t builtChannels = channels;
+    channels = std::max(1, std::min((int)sender->recvChannels, HUB_MAX_CHANNELS_PER_PEER));
+
     {
         const int32_t wantId = feedSourceIdFor(listener->userName, sender->userName);
         for (auto it = listener->outFeeds.begin(); it != listener->outFeeds.end();) {
@@ -5155,6 +5160,13 @@ HubOutFeed* SonobusHubServer::allocateOrUpdateFeed(HubPeer* listener, HubPeer* s
         // First-time allocation for this (listener, sender) pair (built above, off the lock).
         slot = std::move(prebuilt);
         HubOutFeed* result = slot.get();
+        if (channels != builtChannels) {   // built at the old count: set it up again in place
+            result->source->setup(mSampleRate, mBlockSize, channels);
+            result->source->set_buffersize((int32_t)HUB_SOURCE_BUFFERTIME_MS);
+            result->source->set_dynamic_resampling(hub_asrc_enabled());   // re-assert post-setup, see addPeer note
+            setupSourceFormatFor(result->source.get(), channels);
+            result->channels = channels;
+        }
         const int32_t newSourceId = result->hubSourceId;
         mlock.unlock();   // The I/O below runs off the audio thread's lock
 
@@ -6480,6 +6492,12 @@ uint64_t SonobusHubServer::listenerPumpFeeds(HubPeer* self, int selfIdx, bool in
                 } else {
                     for (int s = 0; s < blockSize; ++s) dst[s] = src[s] * coef;
                 }
+            }
+            // The feed's source reads feed->channels pointers. Just after the sender drops channels the feed can
+            // still have more than were decoded: give it silence there, not an unset pointer.
+            for (int ch = fch; ch < std::min((int)feed->channels, HUB_MAX_CHANNELS_PER_PEER); ++ch) {
+                tlsListenerGainPtrs[ch] = tlsListenerGainBuf.data() + ch * blockSize;
+                std::fill_n(tlsListenerGainPtrs[ch], blockSize, 0.0f);
             }
             if (ramping) feed->rampCoef = rampEnd;
             uint64_t fpStart = hubNowTicks();
